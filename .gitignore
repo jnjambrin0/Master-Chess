@@ -1,0 +1,98 @@
+# LocalChessEngine generated files and local machine state.
+
+# macOS / Finder metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+
+# CMake / Ninja build output
+/build/
+/cmake-build-*/
+/out/
+/CMakeFiles/
+/CMakeCache.txt
+/CMakeScripts/
+/Testing/
+/CTestTestfile.cmake
+/DartConfiguration.tcl
+/cmake_install.cmake
+/install_manifest.txt
+/compile_commands.json
+/build.ninja
+/.ninja_deps
+/.ninja_log
+
+# User-local CMake presets and IDE state
+/CMakeUserPresets.json
+/.cache/
+/.idea/
+/.vscode/
+
+# Project-local dependency and Python environments
+/.deps/
+/.venv/
+/venv/
+/env/
+
+# vcpkg manifest/install artifacts if generated outside the preset build dirs
+/vcpkg_installed/
+/vcpkg-manifest-install.log
+
+# Python trainer caches and packaging output
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+/trainer/build/
+*.egg-info/
+
+# Native compilation artifacts that may be produced by experiments or tools
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.dSYM/
+
+# Local run logs and temporary scratch files
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*.orig
+*.rej
+
+# Large generated chess/training artifacts.
+# Promote intentionally versioned artifacts explicitly when a task requires it.
+/trainer/data/
+/trainer/runs/
+/trainer/checkpoints/
+/trainer/artifacts/
+/tools/openbench/LocalChessEngine-*
+/tools/openbench/localchessengine
+/tools/openbench/*.exe
+*.binpack
+!/engine/data/nnue/
+!/engine/data/nnue/task-027-smoke.binpack
+*.nnue.tmp
+*.pt
+*.pth
+*.ckpt
+
+
+*.md
+!README.md
+
+!docs/compliance/*.md
