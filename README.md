@@ -54,7 +54,7 @@ flowchart LR
     Data --> Trainer["Python / PyTorch trainer"]
     Trainer --> Export["Quantized .nnue export"]
     Export -. "experimental, default-off" .-> Engine
-    Tools --> Reports["tools/reports evidence"]
+    Tools --> Release["GitHub release notes"]
 ```
 
 The core boundary is intentional: the engine remains a standalone UCI process and does not depend on
@@ -118,20 +118,15 @@ v0.2. HCE is the default release evaluation.
 beats HCE. External Stockfish/Lichess labels were used only diagnostically; the compliant path uses
 Lichess/Hugging Face rows as FEN diversity and relabels positions locally with LocalChessEngine.
 
-Detailed evidence:
-
-- `tools/reports/task-034-validation.md`
-- `tools/reports/task-034-local-relabel.md`
-- `tools/reports/task-035-validation.md`
+The compact public release notes summarize the NNUE evidence that matters for
+portfolio review: the pipeline is real, the runtime path is validated, and no
+network is promoted without strength evidence.
 
 ## Validation Evidence
 
-The release handoff report is the best single source for the current state:
+The GitHub release notes are the best public source for the current state:
 
-- `tools/reports/release-validation-v0.2.md`
-
-The previous v0.1 build-ready baseline remains archived at
-`tools/reports/release-validation-v0.1.md`.
+- [v0.2.0 release notes](https://github.com/jnjambrin0/Master-Chess/releases/tag/v0.2.0)
 
 Key release-gate results from that report:
 
@@ -146,12 +141,11 @@ Key release-gate results from that report:
 | Release package | PARTIAL: Developer ID signed DMG was generated and mounted successfully; Apple notarization was blocked by network access, so Gatekeeper still reports `Unnotarized Developer ID` |
 | Archived deep gates | v0.1 remains the accepted sanitizer/lint/fuzz/package baseline; v0.2 did not change engine/search defaults |
 
-Broader documentation:
+Broader public documentation:
 
-- `docs/runbook-build.md`
-- `docs/runbook-validation.md`
-- `docs/runbook-gui.md`
 - `docs/compliance/release-checklist.md`
+- `docs/compliance/privacy.md`
+- `docs/compliance/qt-relink.md`
 
 ## Quick Start
 
@@ -205,10 +199,8 @@ bash tools/validate-quality.sh
 | `trainer/` | Python/PyTorch NNUE package, pybind11 binpack loader, training, serialization, tests |
 | `tests/` | doctest/CTest coverage for engine, parser, search, NNUE, PGN, and GUI controller behavior |
 | `tools/` | validation scripts, perft/bench tools, fuzz harnesses, performance/PGO workflow, match tooling, release/compliance utilities |
-| `docs/` | build, validation, GUI, compliance, and workflow runbooks |
-| `tools/reports/` | accepted task and release validation evidence |
-| `Chess-guide.md` | technical blueprint and architecture reference |
-| `PRD.md` / `TASKS.md` | product requirements and execution status |
+| `docs/assets/readme/` | versioned README icon and GUI screenshots |
+| `docs/compliance/` | privacy, Qt relink, and release compliance docs |
 
 Generated output is local and untracked: `build/`, `.deps/`, `.venv/`, `CMakeUserPresets.json`,
 large datasets, checkpoints, logs, traces, and package outputs.
