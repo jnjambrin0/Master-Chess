@@ -1,6 +1,6 @@
 # Qt Relink And Replacement Instructions
 
-The macOS v0.2 GUI uses Qt 6.10.3 dynamic libraries under the LGPLv3 path. The
+The macOS v0.3 GUI uses Qt 6.10.3 Core/Gui/Widgets/Svg dynamic libraries under the LGPLv3 path. The
 engine remains a separate UCI executable and does not link Qt.
 
 These instructions are provided so a recipient can replace the bundled Qt
@@ -74,8 +74,10 @@ cmake --preset release
 cmake --build --preset release --target localchessengine localchessengine_gui
 ```
 
-4. Run the release packaging script to copy the engine, legal materials, and
-   dynamic Qt runtime into a new signed/notarized distribution artifact.
+4. Run the release packaging script to copy the engine, legal materials, and dynamic Qt runtime.
+   For a local review candidate, use `--unsigned`; this mode never selects a signing identity or
+   submits to Apple. Signed/notarized redistribution remains a separate, explicitly authorized
+   operator action.
 
 ## Verification
 

@@ -8,15 +8,16 @@
 namespace {
 
 #ifdef __has_feature
-#if __has_feature(thread_sanitizer)
-#define LCE_ENGINE_CONTROLLER_THREAD_SANITIZER 1
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer) ||                         \
+    __has_feature(undefined_behavior_sanitizer)
+#define LCE_ENGINE_CONTROLLER_SANITIZER 1
 #endif
 #endif
 #ifdef __SANITIZE_THREAD__
-#define LCE_ENGINE_CONTROLLER_THREAD_SANITIZER 1
+#define LCE_ENGINE_CONTROLLER_SANITIZER 1
 #endif
 
-#ifdef LCE_ENGINE_CONTROLLER_THREAD_SANITIZER
+#if defined(LCE_ENGINE_CONTROLLER_SANITIZER) || !defined(NDEBUG)
 constexpr int kHandshakeTimeoutMs = 90000;
 #else
 constexpr int kHandshakeTimeoutMs = 15000;
@@ -25,6 +26,8 @@ constexpr int kShutdownTimeoutMs = 2000;
 constexpr int kDestructorWaitMs = 500;
 constexpr int kMaxGoDepth = 64;
 constexpr int kMaxGoMovetimeMs = 24 * 60 * 60 * 1000;
+constexpr qint64 kMaxGoClockMs = 24LL * 60LL * 60LL * 1000LL;
+constexpr int kMaxMovesToGo = 200;
 constexpr int kHashMinMb = 1;
 constexpr int kHashMaxMb = 65536;
 constexpr int kThreadsMin = 1;
@@ -338,6 +341,37 @@ bool EngineController::go_movetime(int movetime_ms) {
     return true;
 }
 
+bool EngineController::go_clock(qint64 white_time_ms, qint64 black_time_ms,
+                                qint64 white_increment_ms, qint64 black_increment_ms,
+                                std::optional<int> moves_to_go) {
+    if (state_ != State::Ready || white_time_ms < 0 || black_time_ms < 0 ||
+        white_increment_ms < 0 || black_increment_ms < 0) {
+        return false;
+    }
+    if (!apply_engine_options_if_ready()) {
+        return false;
+    }
+
+    const qint64 safe_white_time = std::min(white_time_ms, kMaxGoClockMs);
+    const qint64 safe_black_time = std::min(black_time_ms, kMaxGoClockMs);
+    const qint64 safe_white_increment = std::min(white_increment_ms, kMaxGoClockMs);
+    const qint64 safe_black_increment = std::min(black_increment_ms, kMaxGoClockMs);
+    QString command = QStringLiteral("go wtime %1 btime %2 winc %3 binc %4")
+                          .arg(safe_white_time)
+                          .arg(safe_black_time)
+                          .arg(safe_white_increment)
+                          .arg(safe_black_increment);
+    if (moves_to_go.has_value()) {
+        command.append(
+            QStringLiteral(" movestogo %1").arg(std::clamp(*moves_to_go, 1, kMaxMovesToGo)));
+    }
+    if (!send_command(command)) {
+        return false;
+    }
+    set_state(State::Searching);
+    return true;
+}
+
 bool EngineController::is_running() const noexcept {
     return process_.state() != QProcess::NotRunning && is_running_state(state_);
 }
@@ -606,6 +640,10 @@ void EngineController::handle_stdout_line(const QString& line) {
     }
     emit engineEvent(QStringLiteral("stdout"), bounded_detail(normalized));
 
+    // A final bestmove or readyok after quit must not schedule another search.
+    if (intentional_shutdown_) {
+        return;
+    }
     if (normalized == QStringLiteral("uciok")) {
         saw_uciok_ = true;
         (void)send_command(QStringLiteral("isready"));
@@ -645,11 +683,13 @@ void EngineController::handle_stdout_line(const QString& line) {
 
 void EngineController::handle_process_started() {
     emit engineEvent(QStringLiteral("started"), QString::number(process_.processId()));
-    send_uci_handshake();
+    if (!intentional_shutdown_) {
+        send_uci_handshake();
+    }
 }
 
 void EngineController::handle_process_error(QProcess::ProcessError error) {
-    if (intentional_shutdown_ && error == QProcess::UnknownError) {
+    if (intentional_shutdown_ && error != QProcess::FailedToStart) {
         return;
     }
     if (error == QProcess::FailedToStart || error == QProcess::Crashed ||

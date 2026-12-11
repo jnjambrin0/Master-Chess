@@ -1,50 +1,55 @@
+#include <eng/uci.hpp>
+
 #include "main_window.hpp"
 
 #include "app_icon.hpp"
+#include "board_viewport.hpp"
 #include "board_widget.hpp"
 #include "engine_controller.hpp"
 #include "evaluation_bar_widget.hpp"
 #include "evaluation_display.hpp"
 #include "game_sidebar.hpp"
+#include "new_game_dialog.hpp"
 #include "pgn.hpp"
 #include "preferences_dialog.hpp"
+#include "translation_manager.hpp"
 
-#include <eng/movegen.hpp>
-
+#include <QAccessible>
 #include <QAction>
 #include <QApplication>
-#include <QByteArray>
+#include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDialogButtonBox>
 #include <QDir>
-#include <QFile>
-#include <QFileDialog>
+#include <QDockWidget>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
-#include <QImageWriter>
 #include <QKeySequence>
 #include <QLabel>
-#include <QMenu>
-#include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
-#include <QSaveFile>
+#include <QRandomGenerator>
+#include <QResizeEvent>
+#include <QShortcut>
+#include <QSignalBlocker>
 #include <QSizePolicy>
-#include <QSplitter>
 #include <QStatusBar>
 #include <QStringList>
 #include <QStyle>
 #include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace {
 
@@ -52,263 +57,139 @@ constexpr int kWindowMinWidth = 640;
 constexpr int kWindowMinHeight = 480;
 constexpr int kWindowStartWidth = 1040;
 constexpr int kWindowStartHeight = 720;
-constexpr int kContentMargin = 16;
+constexpr int kContentMargin = 10;
+constexpr int kInspectorCollapseWidth = 820;
+constexpr int kInspectorRestoreWidth = 900;
 constexpr int kBundleBuildDirUpLevels = 4;
-constexpr eng::Color kEngineColor = eng::Color::Black;
+constexpr int kClockRefreshMs = 100;
+constexpr int kStatusMessageMs = 2500;
+constexpr qint64 kMillisecondsPerSecond = 1000;
+constexpr qint64 kMillisecondsPerTenth = 100;
+constexpr qint64 kSecondsPerMinute = 60;
+constexpr qint64 kDetailedClockThresholdMs = 10000;
+constexpr int kDecimalBase = 10;
 
 [[nodiscard]] QString color_name(eng::Color color) {
-    return color == eng::Color::Black ? QStringLiteral("Black") : QStringLiteral("White");
+    return color == eng::Color::Black ? MainWindow::tr("Black") : MainWindow::tr("White");
 }
 
 [[nodiscard]] QString promotion_name(eng::PieceType piece) {
     switch (piece) {
     case eng::PieceType::Queen:
-        return QStringLiteral("Queen");
+        return MainWindow::tr("Queen");
     case eng::PieceType::Rook:
-        return QStringLiteral("Rook");
+        return MainWindow::tr("Rook");
     case eng::PieceType::Bishop:
-        return QStringLiteral("Bishop");
+        return MainWindow::tr("Bishop");
     case eng::PieceType::Knight:
-        return QStringLiteral("Knight");
+        return MainWindow::tr("Knight");
     default:
-        return QStringLiteral("Piece");
+        return MainWindow::tr("Piece");
     }
 }
 
-[[nodiscard]] QChar promotion_char(eng::PieceType piece) {
-    switch (piece) {
-    case eng::PieceType::Queen:
-        return QLatin1Char('q');
-    case eng::PieceType::Rook:
-        return QLatin1Char('r');
-    case eng::PieceType::Bishop:
-        return QLatin1Char('b');
-    case eng::PieceType::Knight:
-        return QLatin1Char('n');
-    case eng::PieceType::Pawn:
-    case eng::PieceType::King:
-    case eng::PieceType::None:
-        break;
-    }
-    return {};
-}
-
-[[nodiscard]] QString square_to_uci(eng::Square square) {
-    QString result;
-    result.reserve(2);
-    result.append(QChar{static_cast<char16_t>('a' + square.file().index())});
-    result.append(QChar{static_cast<char16_t>('1' + square.rank().index())});
-    return result;
-}
-
-[[nodiscard]] QString move_to_uci(eng::Move move) {
-    if (!move.is_valid() || move.is_null()) {
-        return QStringLiteral("0000");
-    }
-    QString result = square_to_uci(move.from()) + square_to_uci(move.to());
-    if (move.is_promotion()) {
-        result.append(promotion_char(move.promotion_piece()));
-    }
-    return result;
-}
-
-[[nodiscard]] std::optional<eng::Move> legal_move_from_uci(const eng::Position& position,
-                                                           const QString& notation) {
-    const QString normalized = notation.trimmed().toLower();
-    const auto legal_moves = eng::generate_legal_moves(position);
-    for (const auto move : legal_moves) {
-        if (move_to_uci(move) == normalized) {
-            return move;
+// Only show the legally replayable prefix. Keep UCI input and the SAN conversion bounded.
+[[nodiscard]] QStringList principal_variation(eng::Position position, const QStringList& pv) {
+    constexpr qsizetype preview_moves = 16;
+    QStringList line;
+    for (const auto& token : pv) {
+        if (line.size() == preview_moves) {
+            line.append(QStringLiteral("…"));
+            break;
         }
-    }
-    return std::nullopt;
-}
-
-[[nodiscard]] QString pgn_error_text(const gui::pgn::Error& error) {
-    return QStringLiteral("%1 (offset %2)")
-        .arg(QString::fromStdString(error.message))
-        .arg(static_cast<qulonglong>(error.offset));
-}
-
-[[nodiscard]] QString pgn_warning_text(const gui::pgn::Game& game) {
-    if (game.warnings.empty()) {
-        return {};
-    }
-    return game.warnings.size() == 1U
-               ? QStringLiteral("Loaded PGN with warning: %1")
-                     .arg(QString::fromStdString(game.warnings.front().message))
-               : QStringLiteral("Loaded PGN with %1 warnings.")
-                     .arg(static_cast<qulonglong>(game.warnings.size()));
-}
-
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers)
-void append_be32(QByteArray& bytes, std::uint32_t value) {
-    bytes.append(static_cast<char>((value >> 24U) & 0xFFU));
-    bytes.append(static_cast<char>((value >> 16U) & 0xFFU));
-    bytes.append(static_cast<char>((value >> 8U) & 0xFFU));
-    bytes.append(static_cast<char>(value & 0xFFU));
-}
-
-void append_le16(QByteArray& bytes, std::uint16_t value) {
-    bytes.append(static_cast<char>(value & 0xFFU));
-    bytes.append(static_cast<char>((value >> 8U) & 0xFFU));
-}
-
-[[nodiscard]] std::uint32_t crc32(const QByteArray& bytes) {
-    std::uint32_t crc = 0xFFFFFFFFU;
-    for (const auto byte : bytes) {
-        crc ^= static_cast<unsigned char>(byte);
-        for (int bit = 0; bit < 8; ++bit) {
-            const std::uint32_t mask = 0U - (crc & 1U);
-            crc = (crc >> 1U) ^ (0xEDB88320U & mask);
+        if (token.size() > 5) {
+            break;
         }
+        const auto move = eng::move_from_uci(position, token.toStdString());
+        if (!move) {
+            break;
+        }
+        const auto san = gui::pgn::san_for_move(position, *move);
+        eng::StateInfo state;
+        if (!san || !position.make_move(*move, state)) {
+            break;
+        }
+        line.append(QString::fromStdString(*san));
     }
-    return crc ^ 0xFFFFFFFFU;
+    return line;
 }
-
-[[nodiscard]] std::uint32_t adler32(const QByteArray& bytes) {
-    std::uint32_t low = 1U;
-    std::uint32_t high = 0U;
-    for (const auto byte : bytes) {
-        low = (low + static_cast<unsigned char>(byte)) % 65521U;
-        high = (high + low) % 65521U;
-    }
-    return (high << 16U) | low;
-}
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-void append_png_chunk(QByteArray& png, const char* chunk_type, const QByteArray& payload) {
-    append_be32(png, static_cast<std::uint32_t>(payload.size()));
-    png.append(chunk_type, 4);
-    png.append(payload);
-
-    QByteArray crc_input;
-    crc_input.reserve(4 + payload.size());
-    crc_input.append(chunk_type, 4);
-    crc_input.append(payload);
-    append_be32(png, crc32(crc_input));
-}
-
-[[nodiscard]] QByteArray stored_zlib_stream(const QByteArray& raw) {
-    constexpr int kMaxStoredBlockSize = 65535;
-
-    QByteArray stream;
-    stream.reserve(raw.size() + (raw.size() / kMaxStoredBlockSize * 5) + 8);
-    stream.append(static_cast<char>(0x78));
-    stream.append(static_cast<char>(0x01));
-
-    if (raw.isEmpty()) {
-        stream.append(static_cast<char>(0x01));
-        append_le16(stream, std::uint16_t{0});
-        append_le16(stream, std::uint16_t{0xFFFFU});
-    }
-
-    for (qsizetype offset = 0; offset < raw.size();) {
-        const qsizetype remaining = raw.size() - offset;
-        const int block_size =
-            static_cast<int>(std::min<qsizetype>(remaining, kMaxStoredBlockSize));
-        const bool final_block = offset + block_size >= raw.size();
-        const auto stored_size = static_cast<std::uint16_t>(block_size);
-        stream.append(static_cast<char>(final_block ? 0x01 : 0x00));
-        append_le16(stream, stored_size);
-        append_le16(stream, static_cast<std::uint16_t>(0xFFFFU - stored_size));
-        stream.append(raw.constData() + offset, block_size);
-        offset += block_size;
-    }
-
-    append_be32(stream, adler32(raw));
-    return stream;
-}
-
-[[nodiscard]] bool save_png_fallback(const QImage& image, const QString& path) {
-    if (image.isNull()) {
-        return false;
-    }
-
-    const QImage rgba = image.convertToFormat(QImage::Format_RGBA8888);
-    const qsizetype bytes_per_rgba_row = static_cast<qsizetype>(rgba.width()) * 4;
-    QByteArray raw;
-    raw.reserve((bytes_per_rgba_row + 1) * static_cast<qsizetype>(rgba.height()));
-    for (int row = 0; row < rgba.height(); ++row) {
-        raw.append(static_cast<char>(0x00));
-        raw.append(reinterpret_cast<const char*>(rgba.constScanLine(row)), bytes_per_rgba_row);
-    }
-
-    QByteArray png;
-    png.append("\x89PNG\r\n\x1A\n", 8);
-
-    QByteArray ihdr;
-    append_be32(ihdr, static_cast<std::uint32_t>(rgba.width()));
-    append_be32(ihdr, static_cast<std::uint32_t>(rgba.height()));
-    ihdr.append(static_cast<char>(8));
-    ihdr.append(static_cast<char>(6));
-    ihdr.append(static_cast<char>(0));
-    ihdr.append(static_cast<char>(0));
-    ihdr.append(static_cast<char>(0));
-    append_png_chunk(png, "IHDR", ihdr);
-    append_png_chunk(png, "IDAT", stored_zlib_stream(raw));
-    append_png_chunk(png, "IEND", {});
-
-    QFile file{path};
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        return false;
-    }
-    return file.write(png) == png.size();
-}
-
-[[nodiscard]] bool save_widget_snapshot(QWidget* widget, const QString& path) {
-    if (widget == nullptr || path.isEmpty()) {
-        return false;
-    }
-
-    const QFileInfo output_info{path};
-    const QString output_dir = output_info.absolutePath();
-    if (!output_dir.isEmpty() && !QDir{}.mkpath(output_dir)) {
-        return false;
-    }
-
-    QApplication::processEvents();
-    QSize logical_size = widget->size();
-    if (logical_size.isEmpty()) {
-        logical_size = widget->sizeHint();
-        widget->resize(logical_size);
-    }
-
-    const qreal device_pixel_ratio = widget->devicePixelRatioF();
-    const QSize image_size{
-        std::max(1, static_cast<int>(std::ceil(logical_size.width() * device_pixel_ratio))),
-        std::max(1, static_cast<int>(std::ceil(logical_size.height() * device_pixel_ratio)))};
-    QImage snapshot{image_size, QImage::Format_ARGB32_Premultiplied};
-    snapshot.setDevicePixelRatio(device_pixel_ratio);
-    snapshot.fill(Qt::transparent);
-
-    QPainter painter{&snapshot};
-    widget->render(&painter);
-    painter.end();
-
-    const bool qt_can_write_png = QImageWriter::supportedImageFormats().contains("png");
-    if (qt_can_write_png && snapshot.save(path, "PNG")) {
-        return true;
-    }
-    return save_png_fallback(snapshot, path);
-}
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers)
 
 } // namespace
 
-MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+bool MainWindow::save_widget_snapshot(QWidget* widget, const QString& path) {
+    if (widget == nullptr || path.isEmpty()) {
+        return false;
+    }
+    if (!QDir{}.mkpath(QFileInfo{path}.absolutePath())) {
+        return false;
+    }
+    // Qt's snapshot keeps logical geometry and device pixel ratio together.
+    const auto pixels = widget->grab();
+    QImage snapshot{pixels.size(), QImage::Format_RGB32};
+    snapshot.setDevicePixelRatio(pixels.devicePixelRatio());
+    snapshot.fill(widget->palette().window().color().rgb());
+    QPainter painter{&snapshot};
+    painter.drawPixmap(0, 0, pixels);
+    painter.end();
+    return snapshot.save(path, "PNG");
+}
+
+MainWindow::MainWindow(QWidget* parent)
+    : MainWindow(GuiSettings::load(default_engine_path()), parent) {}
+
+MainWindow::MainWindow(const GuiSettings& settings, QWidget* parent, NowProvider now_provider,
+                       PgnPicker picker)
+    : QMainWindow(parent), settings_{settings}, now_provider_{std::move(now_provider)},
+      pgn_picker_{std::move(picker)}, inspector_user_visible_{settings.inspector_visible} {
+    documents_.setMaxThreadCount(1);
     setWindowTitle(QStringLiteral("LocalChessEngine"));
     setWindowIcon(make_app_icon());
     setMinimumSize(kWindowMinWidth, kWindowMinHeight);
-    resize(kWindowStartWidth, kWindowStartHeight);
     setUnifiedTitleAndToolBarOnMac(true);
+    (void)apply_application_language(settings_.ui_language);
 
-    settings_ = GuiSettings::load(default_engine_path());
+    session_.start_new_game(NewGameConfig{.mode = GameMode::HumanVsHuman,
+                                          .human_color = HumanColorChoice::White,
+                                          .time_control = TimeControl{}});
+    session_.begin_turn(now_provider_());
+
+    // The session has just been reset, after construction of the member.
+    // NOLINTNEXTLINE(cppcoreguidelines-prefer-member-initializer)
+    board_bottom_color_ = session_.board_bottom_color();
+
     create_engine_controller();
     create_menus();
+    create_toolbar();
     create_central_area();
-    install_status_bar_branding();
+    create_inspector();
+    retranslate_ui();
+    statusBar()->setSizeGripEnabled(false);
+    info_timer_ = new QTimer(this); // NOLINT(cppcoreguidelines-owning-memory)
+    info_timer_->setSingleShot(true);
+    constexpr int kAnalysisRefreshMs = 80;
+    info_timer_->setInterval(kAnalysisRefreshMs);
+    connect(info_timer_, &QTimer::timeout, this, &MainWindow::flush_search_info);
+    clock_timer_ = new QTimer(this); // NOLINT(cppcoreguidelines-owning-memory,
+                                     // cppcoreguidelines-prefer-member-initializer)
+    clock_timer_->setInterval(kClockRefreshMs);
+    connect(clock_timer_, &QTimer::timeout, this, [this]() { refresh_clock(); });
+    clock_timer_->setObjectName(QStringLiteral("gameClockTimer"));
+    {
+        // Saved dock visibility may reflect automatic compact collapse, not user intent.
+        // Restoring it must not overwrite the separately persisted visibility preference.
+        const QSignalBlocker visibility_blocker{inspector_dock_};
+        if (!settings_.window_geometry.isEmpty()) {
+            (void)restoreGeometry(settings_.window_geometry);
+        } else {
+            resize(kWindowStartWidth, kWindowStartHeight);
+        }
+        if (!settings_.window_state.isEmpty()) {
+            (void)restoreState(settings_.window_state, GuiSettings::schema_version);
+        }
+        inspector_dock_->setVisible(inspector_user_visible_);
+    }
     sync_board_from_game();
+    QTimer::singleShot(0, this, [this]() { update_responsive_layout(); });
 }
 
 MainWindow::~MainWindow() {
@@ -341,342 +222,280 @@ void MainWindow::create_engine_controller() {
             [this](const EngineController::BestMove& bestmove) {
                 handle_engine_bestmove(bestmove.move);
             });
-    connect(engine_controller_, &EngineController::errorOccurred, this,
-            [this](const QString& message) {
-                awaiting_engine_move_ = false;
-                pending_engine_turn_ = false;
-                pending_analysis_ = false;
-                restart_engine_when_stopped_ = false;
-                active_search_purpose_ = SearchPurpose::None;
-                active_search_side_to_move_.reset();
-                sync_board_from_game(QStringLiteral("Engine error: %1").arg(message));
-            });
+    connect(
+        engine_controller_, &EngineController::errorOccurred, this, [this](const QString& message) {
+            if (engine_to_move()) {
+                session_.pause_clock(now_provider_());
+            }
+
+            session_.clear_queued_search(SearchPurpose::EngineMove);
+            session_.clear_queued_search(SearchPurpose::Analysis);
+            restart_engine_when_stopped_ = false;
+            session_.set_analysis_paused(true);
+            session_.cancel_search();
+            engine_error_ = message;
+            sync_board_from_game(MainWindow::tr("Engine error: %1").arg(message));
+            QAccessibleAnnouncementEvent announcement{this, tr("Engine error: %1").arg(message)};
+            QAccessible::updateAccessibility(&announcement);
+        });
     connect(engine_controller_, &EngineController::engineEvent, this,
             [this](const QString& event_type, const QString& detail) {
                 handle_engine_event(event_type, detail);
             });
 }
 
-void MainWindow::create_menus() {
-    menuBar()->setNativeMenuBar(true);
-
-    auto* file_menu = menuBar()->addMenu(QStringLiteral("&File"));
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    open_pgn_action_ = new QAction(style()->standardIcon(QStyle::SP_DialogOpenButton),
-                                   QStringLiteral("&Open PGN..."), this);
-    open_pgn_action_->setShortcut(QKeySequence::Open);
-    connect(open_pgn_action_, &QAction::triggered, this, [this]() { open_pgn(); });
-    file_menu->addAction(open_pgn_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    save_pgn_action_ = new QAction(style()->standardIcon(QStyle::SP_DialogSaveButton),
-                                   QStringLiteral("&Save PGN"), this);
-    save_pgn_action_->setShortcut(QKeySequence::Save);
-    connect(save_pgn_action_, &QAction::triggered, this, [this]() { save_pgn(); });
-    file_menu->addAction(save_pgn_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    save_pgn_as_action_ = new QAction(QStringLiteral("Save PGN &As..."), this);
-    save_pgn_as_action_->setShortcut(QKeySequence::SaveAs);
-    connect(save_pgn_as_action_, &QAction::triggered, this, [this]() { save_pgn_as(); });
-    file_menu->addAction(save_pgn_as_action_);
-    file_menu->addSeparator();
-
-    auto* new_game_action =
-        new QAction(style()->standardIcon(QStyle::SP_FileIcon), QStringLiteral("&New Game"), this);
-    new_game_action->setShortcut(QKeySequence::New);
-    connect(new_game_action, &QAction::triggered, this, [this]() { new_game(); });
-    file_menu->addAction(new_game_action);
-    file_menu->addSeparator();
-
-    auto* quit_action = new QAction(style()->standardIcon(QStyle::SP_DialogCloseButton),
-                                    QStringLiteral("&Quit"), this);
-    quit_action->setShortcut(QKeySequence::Quit);
-    connect(quit_action, &QAction::triggered, this, &QWidget::close);
-    file_menu->addAction(quit_action);
-
-    auto* game_menu = menuBar()->addMenu(QStringLiteral("&Game"));
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    first_move_action_ = new QAction(style()->standardIcon(QStyle::SP_MediaSkipBackward),
-                                     QStringLiteral("First Move"), this);
-    connect(first_move_action_, &QAction::triggered, this, [this]() { navigate_first(); });
-    game_menu->addAction(first_move_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    previous_move_action_ = new QAction(style()->standardIcon(QStyle::SP_MediaSeekBackward),
-                                        QStringLiteral("Previous Move"), this);
-    connect(previous_move_action_, &QAction::triggered, this, [this]() { navigate_previous(); });
-    game_menu->addAction(previous_move_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    next_move_action_ = new QAction(style()->standardIcon(QStyle::SP_MediaSeekForward),
-                                    QStringLiteral("Next Move"), this);
-    connect(next_move_action_, &QAction::triggered, this, [this]() { navigate_next(); });
-    game_menu->addAction(next_move_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    last_move_action_ = new QAction(style()->standardIcon(QStyle::SP_MediaSkipForward),
-                                    QStringLiteral("Last Move"), this);
-    connect(last_move_action_, &QAction::triggered, this, [this]() { navigate_last(); });
-    game_menu->addAction(last_move_action_);
-    update_pgn_actions();
-
-    auto* engine_menu = menuBar()->addMenu(QStringLiteral("&Engine"));
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    start_engine_action_ = new QAction(style()->standardIcon(QStyle::SP_MediaPlay),
-                                       QStringLiteral("&Start Engine"), this);
-    connect(start_engine_action_, &QAction::triggered, this, [this]() { start_engine(); });
-    engine_menu->addAction(start_engine_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    analysis_toggle_action_ = new QAction(QStringLiteral("&Pause Analysis"), this);
-    connect(analysis_toggle_action_, &QAction::triggered, this,
-            [this]() { toggle_analysis_pause(); });
-    engine_menu->addAction(analysis_toggle_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    stop_search_action_ = new QAction(style()->standardIcon(QStyle::SP_MediaStop),
-                                      QStringLiteral("Stop &Search"), this);
-    connect(stop_search_action_, &QAction::triggered, this, [this]() { stop_engine_search(); });
-    engine_menu->addAction(stop_search_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    stop_engine_action_ = new QAction(style()->standardIcon(QStyle::SP_DialogCloseButton),
-                                      QStringLiteral("Stop &Engine"), this);
-    connect(stop_engine_action_, &QAction::triggered, this, [this]() { stop_engine(); });
-    engine_menu->addAction(stop_engine_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    restart_engine_action_ = new QAction(style()->standardIcon(QStyle::SP_BrowserReload),
-                                         QStringLiteral("&Restart Engine"), this);
-    connect(restart_engine_action_, &QAction::triggered, this, [this]() { restart_engine(); });
-    engine_menu->addAction(restart_engine_action_);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    preferences_action_ = new QAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),
-                                      QStringLiteral("&Preferences..."), this);
-    preferences_action_->setMenuRole(QAction::PreferencesRole);
-    connect(preferences_action_, &QAction::triggered, this, [this]() { open_preferences(); });
-    engine_menu->addAction(preferences_action_);
-    engine_menu->addSeparator();
-
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    play_engine_action_ = new QAction(QStringLiteral("Play vs Engine (Human White)"), this);
-    play_engine_action_->setCheckable(true);
-    connect(play_engine_action_, &QAction::triggered, this, [this](bool enabled) {
-        set_play_mode(enabled ? GameSidebar::PlayMode::HumanVsEngine
-                              : GameSidebar::PlayMode::HumanVsHuman);
-    });
-    engine_menu->addAction(play_engine_action_);
-    update_engine_actions();
-
-    auto* help_menu = menuBar()->addMenu(QStringLiteral("&Help"));
-    auto* about_action = new QAction(style()->standardIcon(QStyle::SP_MessageBoxInformation),
-                                     QStringLiteral("&About"), this);
-    connect(about_action, &QAction::triggered, this, [this]() { show_about_dialog(); });
-    help_menu->addAction(about_action);
-
-    auto* license_action = new QAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),
-                                       QStringLiteral("&Third-Party Notices"), this);
-    connect(license_action, &QAction::triggered, this, [this]() { show_license_dialog(); });
-    help_menu->addAction(license_action);
-}
-
 void MainWindow::create_central_area() {
     auto* root = new QWidget(this); // NOLINT(cppcoreguidelines-owning-memory)
     root->setObjectName(QStringLiteral("mainContent"));
-    root->setAccessibleName(QStringLiteral("Main content"));
+    root->setBackgroundRole(QPalette::Base);
+    root->setForegroundRole(QPalette::Text);
+    root->setAutoFillBackground(true);
+    root->setAccessibleName(MainWindow::tr("Main content"));
 
     auto* layout = new QVBoxLayout(root); // NOLINT(cppcoreguidelines-owning-memory)
     layout->setContentsMargins(kContentMargin, kContentMargin, kContentMargin, kContentMargin);
     layout->setSpacing(0);
 
-    auto* splitter = new QSplitter(Qt::Horizontal, root); // NOLINT(cppcoreguidelines-owning-memory)
-    splitter->setObjectName(QStringLiteral("mainSplitter"));
-    splitter->setChildrenCollapsible(false);
-
-    auto* board_area = new QWidget(splitter); // NOLINT(cppcoreguidelines-owning-memory)
-    board_area->setAccessibleName(QStringLiteral("Board area"));
-    auto* board_layout = new QVBoxLayout(board_area); // NOLINT(cppcoreguidelines-owning-memory)
-    board_layout->setContentsMargins(0, 0, 0, 0);
-    board_layout->setSpacing(0);
-
-    auto* board_row = new QWidget(board_area);           // NOLINT(cppcoreguidelines-owning-memory)
-    auto* board_row_layout = new QHBoxLayout(board_row); // NOLINT(cppcoreguidelines-owning-memory)
-    board_row_layout->setContentsMargins(0, 0, 0, 0);
-    board_row_layout->setSpacing(kContentMargin / 2);
-
-    evaluation_bar_ = new EvaluationBarWidget(board_row); // NOLINT(cppcoreguidelines-owning-memory)
-    board_row_layout->addWidget(evaluation_bar_, 0, Qt::AlignVCenter);
-
-    board_widget_ = new BoardWidget(board_row); // NOLINT(cppcoreguidelines-owning-memory)
+    board_area_ = new BoardViewport(root);
+    board_area_->show_players();
+    board_area_->setAccessibleName(tr("Board area"));
+    evaluation_bar_ = board_area_->evaluation_bar();
+    board_widget_ = board_area_->board();
     board_widget_->setObjectName(QStringLiteral("gameBoard"));
+    board_widget_->set_motion_enabled(settings_.motion != GuiSettings::MotionPreference::Off);
     board_widget_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    connect(board_widget_, &BoardWidget::boardGeometryChanged, this, [this](QRect board_rect) {
-        if (evaluation_bar_ != nullptr) {
-            evaluation_bar_->set_reference_height(board_rect.height());
-        }
-    });
     connect(board_widget_, &BoardWidget::squareClicked, this,
             [this](int square_index) { handle_square_clicked(square_index); });
+    connect(board_widget_, &BoardWidget::squareSelected, this, [this](int square_index) {
+        const eng::Square square = eng::Square::from_index(square_index);
+        if (human_can_move() && square.is_valid() && session_.game().select_square(square)) {
+            sync_board_from_game();
+        }
+    });
     connect(board_widget_, &BoardWidget::moveGestureCompleted, this,
             [this](int from_square_index, int to_square_index) {
                 handle_move_gesture(from_square_index, to_square_index);
             });
-    board_row_layout->addWidget(board_widget_, 1, Qt::AlignCenter);
-    board_layout->addWidget(board_row, 1);
-
-    game_sidebar_ = new GameSidebar(splitter); // NOLINT(cppcoreguidelines-owning-memory)
-    game_sidebar_->set_navigation_actions(first_move_action_, previous_move_action_,
-                                          next_move_action_, last_move_action_);
-    connect(game_sidebar_, &GameSidebar::playModeChangeRequested, this,
-            [this](GameSidebar::PlayMode mode) { set_play_mode(mode); });
-    connect(game_sidebar_, &GameSidebar::newGameRequested, this, [this]() { new_game(); });
-    connect(game_sidebar_, &GameSidebar::analysisToggleRequested, this,
-            [this]() { toggle_analysis_pause(); });
-    connect(game_sidebar_, &GameSidebar::stopSearchRequested, this,
-            [this]() { stop_engine_search(); });
-
-    splitter->addWidget(board_area);
-    splitter->addWidget(game_sidebar_);
-    splitter->setStretchFactor(0, 4);
-    splitter->setStretchFactor(1, 1);
-    layout->addWidget(splitter, 1);
+    connect(board_widget_, &BoardWidget::interactionCancelled, this, [this]() {
+        session_.game().clear_selection();
+        sync_board_from_game();
+    });
+    layout->addWidget(board_area_, 1);
     setCentralWidget(root);
 }
 
-void MainWindow::open_pgn() {
-    const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Open PGN"), pgn_path_.isEmpty() ? QDir::homePath() : pgn_path_,
-        QStringLiteral("PGN Files (*.pgn);;All Files (*)"));
-    if (path.isEmpty()) {
-        return;
-    }
+void MainWindow::create_inspector() {
+    // The window owns its dock through QObject parenting.
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+    inspector_dock_ =
+        new QDockWidget(tr("Inspector"), this); // NOLINT(cppcoreguidelines-owning-memory)
+    inspector_dock_->setObjectName(QStringLiteral("inspectorDock"));
+    inspector_dock_->setAllowedAreas(Qt::RightDockWidgetArea);
+    inspector_dock_->setFeatures(QDockWidget::DockWidgetClosable);
+    auto* no_title = new QWidget(inspector_dock_);
+    no_title->setFixedHeight(0);
+    inspector_dock_->setTitleBarWidget(no_title);
 
-    QFile file{path};
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, QStringLiteral("Open PGN"),
-                             QStringLiteral("Cannot open PGN: %1").arg(file.errorString()));
-        return;
-    }
-    const QByteArray bytes = file.read(static_cast<qint64>(gui::pgn::max_pgn_bytes) + 1);
-    if (bytes.size() > static_cast<qsizetype>(gui::pgn::max_pgn_bytes) || !file.atEnd()) {
-        QMessageBox::warning(this, QStringLiteral("Open PGN"),
-                             QStringLiteral("PGN exceeds the supported size limit."));
-        return;
-    }
+    game_sidebar_ = new GameSidebar(inspector_dock_); // NOLINT(cppcoreguidelines-owning-memory)
+    game_sidebar_->set_navigation_actions(first_move_action_, previous_move_action_,
+                                          next_move_action_, last_move_action_);
+    connect(game_sidebar_, &GameSidebar::plyNavigationRequested, this,
+            [this](qulonglong ply) { navigate_to_ply(static_cast<std::size_t>(ply)); });
+    inspector_dock_->setWidget(game_sidebar_);
+    game_sidebar_->set_analysis_action(analysis_toggle_action_);
+    auto* dismiss = new QShortcut(QKeySequence{Qt::Key_Escape}, game_sidebar_);
+    dismiss->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(dismiss, &QShortcut::activated, this, [this]() {
+        if (compact_) {
+            inspector_action_->setChecked(false);
+        }
+        board_widget_->setFocus(Qt::ShortcutFocusReason);
+    });
+    addDockWidget(Qt::RightDockWidgetArea, inspector_dock_);
+    resizeDocks({inspector_dock_}, {settings_.inspector_width}, Qt::Horizontal);
 
-    const auto parsed = gui::pgn::parse_game(
-        std::string_view{bytes.constData(), static_cast<std::size_t>(bytes.size())});
-    if (!parsed.has_value()) {
-        QMessageBox::warning(this, QStringLiteral("Open PGN"),
-                             QStringLiteral("Invalid PGN: %1").arg(pgn_error_text(parsed.error())));
-        return;
-    }
-    if (!game_.load_pgn_game(*parsed)) {
-        QMessageBox::warning(this, QStringLiteral("Open PGN"),
-                             QStringLiteral("PGN move list could not be loaded safely."));
-        return;
-    }
-
-    leave_engine_play_mode_for_pgn();
-    pgn_path_ = path;
-    const QString warning = pgn_warning_text(*parsed);
-    sync_board_from_game(
-        warning.isEmpty() ? QStringLiteral("Loaded PGN. %1").arg(game_status_text()) : warning);
+    connect(inspector_dock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (inspector_action_ != nullptr) {
+            const QSignalBlocker blocker{inspector_action_};
+            inspector_action_->setChecked(visible);
+        }
+    });
 }
 
-void MainWindow::save_pgn() {
-    if (pgn_path_.isEmpty()) {
-        save_pgn_as();
-        return;
+void MainWindow::toggle_inspector(bool visible) {
+    if (!compact_) {
+        inspector_user_visible_ = visible;
+        inspector_auto_collapsed_ = false;
     }
-    (void)save_pgn_to_path(pgn_path_);
+    inspector_dock_->setVisible(visible);
+    if (visible && compact_) {
+        game_sidebar_->setFocus(Qt::ShortcutFocusReason);
+    }
+    if (!visible) {
+        board_widget_->setFocus(Qt::ShortcutFocusReason);
+    }
 }
 
-void MainWindow::save_pgn_as() {
-    QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Save PGN"),
-                                                pgn_path_.isEmpty() ? QDir::homePath() : pgn_path_,
-                                                QStringLiteral("PGN Files (*.pgn);;All Files (*)"));
-    if (path.isEmpty()) {
-        return;
-    }
-    QFileInfo info{path};
-    if (info.suffix().isEmpty()) {
-        path.append(QStringLiteral(".pgn"));
-    }
-    (void)save_pgn_to_path(path);
+void MainWindow::show_analysis_tab() {
+    inspector_action_->setChecked(true);
+    game_sidebar_->show_analysis();
 }
 
-bool MainWindow::save_pgn_to_path(const QString& path) {
-    const auto text = gui::pgn::write_game(game_.to_pgn_game());
-    if (!text.has_value()) {
+void MainWindow::update_responsive_layout() {
+    if (inspector_dock_ == nullptr) {
+        return;
+    }
+    const bool narrow = width() < kInspectorCollapseWidth;
+    const bool changed = narrow != compact_;
+    compact_ = narrow;
+    const int margin = compact_ ? 6 : kContentMargin;
+    centralWidget()->layout()->setContentsMargins(margin, 0, margin, 0);
+    const int maximum = std::clamp(width() - 400, GuiSettings::min_inspector_width,
+                                   GuiSettings::max_inspector_width);
+    game_sidebar_->setMaximumWidth(maximum);
+    if (compact_ && changed) {
+        if (inspector_dock_->isVisible()) {
+            settings_.inspector_width = inspector_dock_->width();
+        }
+        inspector_auto_collapsed_ = true;
+        inspector_dock_->hide();
+    } else if (width() > kInspectorRestoreWidth && inspector_auto_collapsed_) {
+        inspector_auto_collapsed_ = false;
+        inspector_dock_->setVisible(inspector_user_visible_);
+        resizeDocks({inspector_dock_}, {settings_.inspector_width}, Qt::Horizontal);
+    }
+    const QSignalBlocker block{inspector_action_};
+    inspector_action_->setChecked(!inspector_dock_->isHidden());
+}
+
+void MainWindow::save_preferences() {
+    if (!settings_.save()) {
         QMessageBox::warning(
-            this, QStringLiteral("Save PGN"),
-            QStringLiteral("Cannot export PGN: %1").arg(pgn_error_text(text.error())));
-        return false;
-    }
-
-    QSaveFile file{path};
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, QStringLiteral("Save PGN"),
-                             QStringLiteral("Cannot write PGN: %1").arg(file.errorString()));
-        return false;
-    }
-    const QByteArray bytes{text->data(), static_cast<qsizetype>(text->size())};
-    if (file.write(bytes) != bytes.size()) {
-        QMessageBox::warning(this, QStringLiteral("Save PGN"),
-                             QStringLiteral("Cannot write PGN: %1").arg(file.errorString()));
-        return false;
-    }
-    if (!file.commit()) {
-        QMessageBox::warning(this, QStringLiteral("Save PGN"),
-                             QStringLiteral("Cannot commit PGN: %1").arg(file.errorString()));
-        return false;
-    }
-    pgn_path_ = path;
-    sync_board_from_game(QStringLiteral("Saved PGN. %1").arg(game_status_text()));
-    return true;
-}
-
-void MainWindow::navigate_first() {
-    leave_engine_play_mode_for_pgn();
-    if (game_.go_to_ply(0)) {
-        sync_board_from_game(QStringLiteral("Showing start position. %1").arg(game_status_text()));
+            this, tr("Preferences"),
+            tr("Settings could not be saved to disk. Changes apply to this session only."));
     }
 }
+
+void MainWindow::persist_window_state() {
+    settings_.window_geometry = saveGeometry();
+    settings_.window_state = saveState(GuiSettings::schema_version);
+    settings_.inspector_visible = inspector_user_visible_;
+    if (!compact_ && inspector_dock_->isVisible() && inspector_dock_->width() > 0) {
+        settings_.inspector_width =
+            std::clamp(inspector_dock_->width(), GuiSettings::min_inspector_width,
+                       GuiSettings::max_inspector_width);
+    }
+    save_preferences();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (!closing_ && !maybe_save_changes([this]() { close(); })) {
+        event->ignore();
+        return;
+    }
+    if (engine_controller_->is_running()) {
+        event->ignore();
+        if (!closing_) {
+            closing_ = true;
+            setEnabled(false);
+            restart_engine_when_stopped_ = false;
+            session_.pause_clock(now_provider_());
+            clock_timer_->stop();
+            session_.cancel_search();
+            engine_controller_->quit_engine();
+        }
+        return;
+    }
+    persist_window_state();
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    update_responsive_layout();
+}
+
+void MainWindow::navigate_first() { navigate_to_ply(0); }
 
 void MainWindow::navigate_previous() {
-    if (game_.current_ply() == 0U) {
+    if (session_.game().current_ply() == 0U) {
         return;
     }
-    leave_engine_play_mode_for_pgn();
-    if (game_.go_to_ply(game_.current_ply() - 1U)) {
-        sync_board_from_game(QStringLiteral("Showing move %1 of %2. %3")
-                                 .arg(static_cast<qulonglong>(game_.current_ply()))
-                                 .arg(static_cast<qulonglong>(game_.move_count()))
-                                 .arg(game_status_text()));
-    }
+    navigate_to_ply(session_.game().current_ply() - 1U);
 }
 
 void MainWindow::navigate_next() {
-    if (game_.current_ply() >= game_.move_count()) {
+    if (session_.game().current_ply() >= session_.game().move_count()) {
         return;
     }
-    leave_engine_play_mode_for_pgn();
-    if (game_.go_to_ply(game_.current_ply() + 1U)) {
-        sync_board_from_game(QStringLiteral("Showing move %1 of %2. %3")
-                                 .arg(static_cast<qulonglong>(game_.current_ply()))
-                                 .arg(static_cast<qulonglong>(game_.move_count()))
-                                 .arg(game_status_text()));
+    navigate_to_ply(session_.game().current_ply() + 1U);
+}
+
+void MainWindow::navigate_last() { navigate_to_ply(session_.game().move_count()); }
+
+void MainWindow::navigate_to_ply(std::size_t ply) {
+    if (ply == session_.game().current_ply() || ply > session_.game().move_count()) {
+        return;
+    }
+
+    session_.clear_queued_search(SearchPurpose::EngineMove);
+    session_.clear_queued_search(SearchPurpose::Analysis);
+    session_.cancel_search();
+    if (engine_controller_ != nullptr &&
+        engine_controller_->state() == EngineController::State::Searching) {
+        engine_controller_->stop_search();
+    }
+    if (session_.navigate_to_ply(ply, now_provider_())) {
+        position_changed();
+        sync_board_from_game();
+        request_engine_move_if_needed();
+        refresh_analysis_after_position_change();
     }
 }
 
-void MainWindow::navigate_last() {
-    leave_engine_play_mode_for_pgn();
-    if (game_.go_to_ply(game_.move_count())) {
-        sync_board_from_game(QStringLiteral("Showing final position. %1").arg(game_status_text()));
+void MainWindow::flip_board() {
+    board_bottom_color_ = eng::opposite(board_bottom_color_);
+    if (board_widget_ != nullptr) {
+        board_widget_->set_orientation(board_bottom_color_);
     }
+    if (evaluation_bar_ != nullptr) {
+        evaluation_bar_->set_orientation(board_bottom_color_);
+    }
+    update_player_display();
+    statusBar()->showMessage(board_bottom_color_ == eng::Color::White
+                                 ? tr("White is at the bottom")
+                                 : tr("Black is at the bottom"),
+                             kStatusMessageMs);
+    QTimer::singleShot(kStatusMessageMs + 50, this, [this]() {
+        if (statusBar()->currentMessage().isEmpty()) {
+            sync_board_from_game();
+        }
+    });
+}
+
+void MainWindow::resign_game() {
+    if (session_.game().status().terminal || !session_.game().is_at_latest_ply()) {
+        return;
+    }
+    const eng::Color resigning_color = session_.config().mode == GameMode::HumanVsEngine
+                                           ? session_.human_color()
+                                           : session_.game().position().side_to_move();
+    const auto choice = QMessageBox::question(
+        this, tr("Resign Game"), tr("Resign as %1?").arg(color_name(resigning_color)),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (choice != QMessageBox::Yes || session_.game().status().terminal) {
+        return;
+    }
+    if (engine_controller_ != nullptr &&
+        engine_controller_->state() == EngineController::State::Searching) {
+        engine_controller_->stop_search();
+    }
+
+    session_.clear_queued_search(SearchPurpose::EngineMove);
+    session_.cancel_search();
+    (void)session_.resign(resigning_color, now_provider_());
+    position_changed();
+    sync_board_from_game(game_status_text());
 }
 
 void MainWindow::start_engine() {
@@ -684,26 +503,32 @@ void MainWindow::start_engine() {
         return;
     }
     apply_settings_to_engine();
+    if (engine_to_move()) {
+        session_.set_phase(SessionPhase::EngineStarting);
+    }
     if (!engine_controller_->start_engine()) {
         sync_board_from_game(
-            QStringLiteral("Engine could not start. %1").arg(engine_controller_->engine_path()));
+            MainWindow::tr("Engine could not start. %1").arg(engine_controller_->engine_path()));
         return;
     }
-    sync_board_from_game(QStringLiteral("Starting engine. %1").arg(engine_status_text()));
+    sync_board_from_game(MainWindow::tr("Starting engine."));
     update_engine_actions();
 }
 
 void MainWindow::stop_engine() {
-    awaiting_engine_move_ = false;
-    pending_engine_turn_ = false;
-    pending_analysis_ = false;
+    session_.set_analysis_paused(true);
+    if (engine_to_move()) {
+        session_.pause_clock(now_provider_());
+    }
+
+    session_.clear_queued_search(SearchPurpose::EngineMove);
+    session_.clear_queued_search(SearchPurpose::Analysis);
     restart_engine_when_stopped_ = false;
-    active_search_purpose_ = SearchPurpose::None;
-    active_search_side_to_move_.reset();
+    session_.cancel_search();
     if (engine_controller_ != nullptr) {
         engine_controller_->quit_engine();
     }
-    sync_board_from_game(QStringLiteral("Stopping engine."));
+    sync_board_from_game(MainWindow::tr("Stopping engine."));
     update_engine_actions();
 }
 
@@ -712,13 +537,23 @@ void MainWindow::restart_engine() {
         return;
     }
     const bool resume_analysis_after_restart =
-        active_search_purpose_ == SearchPurpose::Analysis || pending_analysis_;
-    awaiting_engine_move_ = false;
-    pending_engine_turn_ = engine_to_move();
-    pending_analysis_ = resume_analysis_after_restart && !analysis_paused_ &&
-                        !game_.status().terminal && !engine_to_move();
-    active_search_purpose_ = SearchPurpose::None;
-    active_search_side_to_move_.reset();
+        session_.active_search() == SearchPurpose::Analysis ||
+        (session_.pending_search() == SearchPurpose::Analysis);
+
+    if (engine_to_move()) {
+        session_.queue_search(SearchPurpose::EngineMove);
+    } else {
+        session_.clear_queued_search(SearchPurpose::EngineMove);
+    }
+    if (resume_analysis_after_restart && !session_.analysis_paused() && !engine_to_move()) {
+        session_.queue_search(SearchPurpose::Analysis);
+    } else {
+        session_.clear_queued_search(SearchPurpose::Analysis);
+    }
+    session_.cancel_search();
+    if (engine_to_move()) {
+        session_.pause_clock(now_provider_());
+    }
     restart_engine_when_stopped_ = true;
     if (engine_controller_->is_running()) {
         engine_controller_->quit_engine();
@@ -730,22 +565,26 @@ void MainWindow::restart_engine() {
 }
 
 void MainWindow::stop_engine_search() {
-    awaiting_engine_move_ = false;
-    pending_engine_turn_ = false;
-    pending_analysis_ = false;
-    active_search_purpose_ = SearchPurpose::None;
-    active_search_side_to_move_.reset();
+    session_.set_analysis_paused(true);
+    if (session_.active_search() == SearchPurpose::EngineMove) {
+        session_.pause_clock(now_provider_());
+    }
+
+    session_.clear_queued_search(SearchPurpose::EngineMove);
+    session_.clear_queued_search(SearchPurpose::Analysis);
+    session_.cancel_search();
+    session_.set_phase(SessionPhase::Idle);
     if (engine_controller_ != nullptr) {
         engine_controller_->stop_search();
     }
-    sync_board_from_game(QStringLiteral("Engine search stopped. %1").arg(game_status_text()));
+    sync_board_from_game(MainWindow::tr("Engine search stopped. %1").arg(game_status_text()));
     update_engine_actions();
 }
 
 void MainWindow::toggle_analysis_pause() {
-    const bool analysis_active =
-        active_search_purpose_ == SearchPurpose::Analysis || pending_analysis_;
-    if (analysis_paused_ || !analysis_active) {
+    const bool analysis_active = session_.active_search() == SearchPurpose::Analysis ||
+                                 (session_.pending_search() == SearchPurpose::Analysis);
+    if (session_.analysis_paused() || !analysis_active) {
         resume_analysis();
     } else {
         pause_analysis();
@@ -753,23 +592,22 @@ void MainWindow::toggle_analysis_pause() {
 }
 
 void MainWindow::pause_analysis() {
-    analysis_paused_ = true;
-    pending_analysis_ = false;
-    if (active_search_purpose_ == SearchPurpose::Analysis && engine_controller_ != nullptr) {
-        active_search_purpose_ = SearchPurpose::None;
-        active_search_side_to_move_.reset();
+    flush_search_info();
+    session_.set_analysis_paused(true);
+    session_.clear_queued_search(SearchPurpose::Analysis);
+    if (session_.active_search() == SearchPurpose::Analysis && engine_controller_ != nullptr) {
+        session_.cancel_search();
         engine_controller_->stop_search();
     }
-    sync_board_from_game(QStringLiteral("Analysis paused. %1").arg(game_status_text()));
+    sync_board_from_game(MainWindow::tr("Analysis paused. %1").arg(game_status_text()));
 }
 
 void MainWindow::resume_analysis() {
-    analysis_paused_ = false;
-    if (game_.status().terminal) {
-        sync_board_from_game(QStringLiteral("No analyzable position. %1").arg(game_status_text()));
+    if (session_.game().status().terminal || engine_to_move()) {
         return;
     }
-    request_engine_move_if_needed();
+    show_analysis_tab();
+    session_.set_analysis_paused(false);
     refresh_analysis_after_position_change();
 }
 
@@ -781,103 +619,76 @@ void MainWindow::open_preferences() {
 
     const QString previous_engine_path = settings_.engine_path;
     settings_ = dialog.settings();
-    settings_.save();
+    (void)apply_application_language(settings_.ui_language);
+    const bool saved = settings_.save();
     apply_settings_to_engine();
+    if (board_widget_ != nullptr) {
+        board_widget_->set_motion_enabled(settings_.motion != GuiSettings::MotionPreference::Off);
+    }
 
     const bool path_changed = previous_engine_path != settings_.engine_path;
-    if (path_changed && engine_controller_ != nullptr && engine_controller_->is_running()) {
+    if (!saved) {
         sync_board_from_game(
-            QStringLiteral("Preferences saved. Restart engine to use the new executable."));
+            tr("Settings could not be saved to disk. Changes apply to this session only."));
+    } else if (path_changed && engine_controller_ != nullptr && engine_controller_->is_running()) {
+        sync_board_from_game(
+            MainWindow::tr("Preferences saved. Restart engine to use the new executable."));
     } else {
-        sync_board_from_game(QStringLiteral("Preferences saved. %1").arg(game_status_text()));
+        sync_board_from_game(MainWindow::tr("Preferences saved. %1").arg(game_status_text()));
     }
 }
 
-void MainWindow::set_play_mode(GameSidebar::PlayMode mode, bool require_confirmation) {
-    if (mode == GameSidebar::PlayMode::HumanVsEngine && require_confirmation &&
-        play_mode_ != GameSidebar::PlayMode::HumanVsEngine) {
-        const auto choice = QMessageBox::warning(
-            this, QStringLiteral("Start Engine"),
-            QStringLiteral("Human vs Engine will start the local engine process. Searches can use "
-                           "significant CPU and memory while the engine is thinking."),
-            QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
-        if (choice != QMessageBox::Ok) {
-            if (game_sidebar_ != nullptr) {
-                game_sidebar_->set_play_mode(play_mode_);
-            }
-            if (play_engine_action_ != nullptr) {
-                play_engine_action_->setChecked(play_mode_ == GameSidebar::PlayMode::HumanVsEngine);
-            }
-            return;
-        }
-    }
+void MainWindow::discard_search_for_document() {
+    position_changed();
+    protected_source_.clear();
+    saving_copy_ = false;
+    engine_error_.clear();
+    game_sidebar_->clear_for_new_game();
+    session_.pause_clock(now_provider_());
 
-    const bool was_engine_mode = play_mode_ == GameSidebar::PlayMode::HumanVsEngine;
-    const bool enabled = mode == GameSidebar::PlayMode::HumanVsEngine;
-    play_mode_ = mode;
-    awaiting_engine_move_ = false;
-    pending_engine_turn_ = false;
-    pending_analysis_ = false;
-    if (!enabled && was_engine_mode && active_search_purpose_ == SearchPurpose::EngineMove &&
-        engine_controller_ != nullptr &&
-        engine_controller_->state() == EngineController::State::Searching) {
-        active_search_purpose_ = SearchPurpose::None;
-        active_search_side_to_move_.reset();
-        engine_controller_->stop_search();
-    }
-    if (enabled && engine_controller_ != nullptr &&
-        (engine_controller_->state() == EngineController::State::Stopped ||
-         engine_controller_->state() == EngineController::State::Failed)) {
-        pending_engine_turn_ = engine_to_move();
-        start_engine();
-    }
-    sync_board_from_game(enabled ? QStringLiteral("Play vs engine enabled. Human plays white.")
-                                 : QStringLiteral("Human vs human mode."));
-    request_engine_move_if_needed();
-    if (!enabled && active_search_purpose_ != SearchPurpose::Analysis) {
-        refresh_analysis_after_position_change();
-    }
-    update_engine_actions();
-}
-
-void MainWindow::leave_engine_play_mode_for_pgn() {
-    awaiting_engine_move_ = false;
-    pending_engine_turn_ = false;
-    pending_analysis_ = false;
-    active_search_purpose_ = SearchPurpose::None;
-    active_search_side_to_move_.reset();
+    session_.clear_queued_search(SearchPurpose::EngineMove);
+    session_.clear_queued_search(SearchPurpose::Analysis);
+    session_.cancel_search();
     if (engine_controller_ != nullptr &&
         engine_controller_->state() == EngineController::State::Searching) {
         engine_controller_->stop_search();
     }
-    play_mode_ = GameSidebar::PlayMode::HumanVsHuman;
-    if (play_engine_action_ != nullptr && play_engine_action_->isChecked()) {
-        play_engine_action_->setChecked(false);
-    }
-    if (game_sidebar_ != nullptr) {
-        game_sidebar_->set_play_mode(play_mode_);
-    }
+
     update_engine_actions();
 }
 
 void MainWindow::new_game() {
-    game_.new_game();
+    if (!maybe_save_changes([this]() { new_game(); })) {
+        return;
+    }
+    const auto revision = revision_;
+    NewGameDialog dialog{settings_.new_game, this};
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    if (!still_current(revision)) {
+        return;
+    }
+    const NewGameConfig config = dialog.config();
+    const eng::Color random_color =
+        QRandomGenerator::global()->bounded(2) == 0 ? eng::Color::White : eng::Color::Black;
+    discard_search_for_document();
+    session_.start_new_game(config, random_color);
+    settings_.new_game = config;
+    save_preferences();
+    board_bottom_color_ = session_.board_bottom_color();
+    if (board_widget_ != nullptr) {
+        board_widget_->set_orientation(board_bottom_color_);
+    }
     pgn_path_.clear();
-    awaiting_engine_move_ = false;
-    pending_engine_turn_ = false;
-    pending_analysis_ = false;
-    active_search_purpose_ = SearchPurpose::None;
-    active_search_side_to_move_.reset();
+
     if (engine_controller_ != nullptr && engine_controller_->is_running()) {
         engine_controller_->new_game();
     }
-    if (game_sidebar_ != nullptr) {
-        game_sidebar_->clear_for_new_game();
+    if (!session_.is_engine_to_move()) {
+        session_.begin_turn(now_provider_());
     }
-    if (evaluation_bar_ != nullptr) {
-        evaluation_bar_->reset_to_neutral();
-    }
-    sync_board_from_game(QStringLiteral("New game. %1").arg(game_status_text()));
+    sync_board_from_game(tr("New game. %1").arg(game_status_text()));
     request_engine_move_if_needed();
 }
 
@@ -886,35 +697,41 @@ void MainWindow::handle_square_clicked(int square_index) {
     if (!square.is_valid()) {
         return;
     }
+    if (session_.game().status().terminal) {
+        sync_board_from_game();
+        return;
+    }
     if (!human_can_move()) {
-        if (!game_.is_at_latest_ply()) {
-            sync_board_from_game(QStringLiteral("Navigate to the final move to continue playing."));
+        if (!session_.game().is_at_latest_ply()) {
+            sync_board_from_game(MainWindow::tr("Navigate to the final move to continue playing."));
         } else {
-            sync_board_from_game(awaiting_engine_move_ ? QStringLiteral("Engine is thinking.")
-                                                       : QStringLiteral("Engine to move."));
+            sync_board_from_game((session_.active_search() == SearchPurpose::EngineMove)
+                                     ? MainWindow::tr("Engine is thinking.")
+                                     : MainWindow::tr("Engine to move."));
         }
         return;
     }
-    if (game_.status().terminal) {
-        sync_board_from_game(QStringLiteral("Game over. Start a new game to continue."));
+
+    const auto selected = session_.game().selected_square();
+    if (selected == square) {
+        session_.game().clear_selection();
+        sync_board_from_game();
         return;
     }
-
-    const auto selected = game_.selected_square();
-    if (selected.has_value() && game_.destination_is_legal(square)) {
+    if (selected.has_value() && session_.game().destination_is_legal(square)) {
         handle_move_attempt(*selected, square);
         return;
     }
 
-    if (game_.select_square(square)) {
+    if (session_.game().select_square(square)) {
         sync_board_from_game();
         return;
     }
 
-    game_.clear_selection();
-    sync_board_from_game(
-        QStringLiteral("Select a legal %1 piece. %2")
-            .arg(color_name(game_.position().side_to_move()).toLower(), game_status_text()));
+    session_.game().clear_selection();
+    sync_board_from_game(MainWindow::tr("Select a legal %1 piece. %2")
+                             .arg(color_name(session_.game().position().side_to_move()).toLower(),
+                                  game_status_text()));
 }
 
 void MainWindow::handle_move_gesture(int from_square_index, int to_square_index) {
@@ -923,12 +740,17 @@ void MainWindow::handle_move_gesture(int from_square_index, int to_square_index)
     if (!from_square.is_valid() || !to_square.is_valid()) {
         return;
     }
+    if (session_.game().status().terminal) {
+        sync_board_from_game();
+        return;
+    }
     if (!human_can_move()) {
-        if (!game_.is_at_latest_ply()) {
-            sync_board_from_game(QStringLiteral("Navigate to the final move to continue playing."));
+        if (!session_.game().is_at_latest_ply()) {
+            sync_board_from_game(MainWindow::tr("Navigate to the final move to continue playing."));
         } else {
-            sync_board_from_game(awaiting_engine_move_ ? QStringLiteral("Engine is thinking.")
-                                                       : QStringLiteral("Engine to move."));
+            sync_board_from_game((session_.active_search() == SearchPurpose::EngineMove)
+                                     ? MainWindow::tr("Engine is thinking.")
+                                     : MainWindow::tr("Engine to move."));
         }
         return;
     }
@@ -936,35 +758,46 @@ void MainWindow::handle_move_gesture(int from_square_index, int to_square_index)
 }
 
 void MainWindow::handle_move_attempt(eng::Square from_square, eng::Square to_square) {
-    auto attempt = game_.try_move(from_square, to_square);
+    auto attempt = session_.try_move(from_square, to_square, now_provider_());
     if (attempt.kind == GuiGameState::MoveAttemptKind::PromotionRequired) {
         const auto promotion = choose_promotion_piece(attempt);
-        if (!promotion.has_value()) {
-            game_.clear_selection();
-            sync_board_from_game(QStringLiteral("Promotion cancelled. %1").arg(game_status_text()));
+        if (session_.game().status().terminal) {
             return;
         }
-        attempt = game_.try_move(from_square, to_square, promotion);
+        if (!promotion.has_value()) {
+            session_.game().clear_selection();
+            sync_board_from_game(MainWindow::tr("Promotion cancelled. %1").arg(game_status_text()));
+            return;
+        }
+        attempt = session_.try_move(from_square, to_square, now_provider_(), promotion);
     }
 
     switch (attempt.kind) {
     case GuiGameState::MoveAttemptKind::Applied:
+        position_changed();
         sync_board_from_game();
         request_engine_move_if_needed();
         refresh_analysis_after_position_change();
         return;
     case GuiGameState::MoveAttemptKind::GameOver:
-        sync_board_from_game(QStringLiteral("Game over. Start a new game to continue."));
+        position_changed();
+        sync_board_from_game(MainWindow::tr("Game over. Start a new game to continue."));
         return;
     case GuiGameState::MoveAttemptKind::PromotionRequired:
     case GuiGameState::MoveAttemptKind::Invalid:
-        game_.clear_selection();
-        sync_board_from_game(QStringLiteral("Illegal move. %1").arg(game_status_text()));
+        session_.game().clear_selection();
+        sync_board_from_game(MainWindow::tr("Illegal move. %1").arg(game_status_text()));
         return;
     }
 }
 
 void MainWindow::handle_engine_state_changed() {
+    if (closing_) {
+        if (engine_controller_->state() == EngineController::State::Failed) {
+            QTimer::singleShot(0, this, &QWidget::close);
+        }
+        return;
+    }
     if (engine_controller_ == nullptr) {
         return;
     }
@@ -974,70 +807,123 @@ void MainWindow::handle_engine_state_changed() {
     if (game_sidebar_ != nullptr) {
         game_sidebar_->set_engine_state(state);
     }
-    if (state == EngineController::State::Stopped && restart_engine_when_stopped_) {
+    if (state == EngineController::State::Stopped &&
+        (restart_engine_when_stopped_ || session_.pending_search() != SearchPurpose::None)) {
         restart_engine_when_stopped_ = false;
-        QTimer::singleShot(0, this, [this]() { start_engine(); });
+        QTimer::singleShot(0, this, [this]() {
+            if (!closing_) {
+                start_engine();
+            }
+        });
         return;
     }
     if (state == EngineController::State::Ready) {
-        if (pending_engine_turn_ || !pending_analysis_) {
+        if (engine_to_move() || session_.pending_search() != SearchPurpose::Analysis) {
             request_engine_move_if_needed();
         } else {
-            pending_analysis_ = false;
+            session_.clear_queued_search(SearchPurpose::Analysis);
             start_analysis_for_current_position();
         }
     } else if (state == EngineController::State::Failed) {
-        awaiting_engine_move_ = false;
-        pending_engine_turn_ = false;
-        pending_analysis_ = false;
+        if (engine_to_move()) {
+            session_.pause_clock(now_provider_());
+        }
+
+        session_.clear_queued_search(SearchPurpose::EngineMove);
+        session_.clear_queued_search(SearchPurpose::Analysis);
         restart_engine_when_stopped_ = false;
-        active_search_purpose_ = SearchPurpose::None;
-        active_search_side_to_move_.reset();
+        session_.cancel_search();
     }
     sync_board_from_game();
 }
 
-void MainWindow::handle_engine_search_info(const EngineController::SearchInfo& info) {
-    const eng::Color side_to_move =
-        active_search_side_to_move_.value_or(game_.position().side_to_move());
-    if (evaluation_bar_ != nullptr && info.multipv == 1) {
-        evaluation_bar_->set_evaluation(
-            gui::evaluation_display_from_search_info(info, side_to_move));
+void MainWindow::position_changed() {
+    ++revision_;
+    // A move attempt may flag the clock before the next timer tick.
+    if (session_.game().status().terminal &&
+        engine_controller_->state() == EngineController::State::Searching) {
+        engine_controller_->stop_search();
     }
-    if (game_sidebar_ != nullptr) {
-        game_sidebar_->record_search_info(info, side_to_move);
+    info_timer_->stop();
+    queued_info_.clear();
+    recent_samples_.clear();
+    evaluation_bar_->reset_to_neutral();
+    game_sidebar_->clear_position();
+}
+
+void MainWindow::handle_engine_search_info(const EngineController::SearchInfo& info) {
+    if (session_.active_search() != SearchPurpose::Analysis || session_.analysis_paused() ||
+        engine_controller_->state() != EngineController::State::Searching || info.multipv < 1 ||
+        info.multipv > settings_.multi_pv) {
+        return;
+    }
+    if (info.multipv == 1 && session_.search_side()) {
+        const auto display =
+            gui::evaluation_display_from_search_info(info, *session_.search_side());
+        if (display.has_graph_score) {
+            if (recent_samples_.size() == 160) {
+                recent_samples_.removeFirst();
+            }
+            recent_samples_.append(display.graph_score_cp);
+        }
+    }
+    queued_info_.insert(info.multipv, info);
+    if (!info_timer_->isActive()) {
+        info_timer_->start();
+    }
+}
+
+void MainWindow::flush_search_info() {
+    const auto pending = std::exchange(queued_info_, {});
+    const auto samples = std::exchange(recent_samples_, {});
+    if (session_.active_search() != SearchPurpose::Analysis || session_.analysis_paused() ||
+        !session_.search_side()) {
+        return;
+    }
+    game_sidebar_->append_samples(samples);
+    for (auto info : pending) {
+        const auto side = *session_.search_side();
+        if (info.multipv == 1) {
+            evaluation_bar_->set_evaluation(gui::evaluation_display_from_search_info(info, side));
+        }
+        info.pv = principal_variation(session_.game().position(), info.pv);
+        game_sidebar_->record_search_info(info, side);
     }
 }
 
 void MainWindow::handle_engine_event(const QString& event_type, const QString& detail) {
+    if (closing_ && event_type == QStringLiteral("finished")) {
+        QTimer::singleShot(0, this, &QWidget::close);
+        return;
+    }
     if (game_sidebar_ != nullptr) {
         game_sidebar_->append_engine_event(event_type, detail);
     }
 }
 
 void MainWindow::handle_engine_bestmove(const QString& notation) {
-    if (active_search_purpose_ == SearchPurpose::Analysis) {
-        active_search_purpose_ = SearchPurpose::None;
-        active_search_side_to_move_.reset();
+    if (session_.active_search() == SearchPurpose::Analysis) {
+        flush_search_info();
+    }
+    if (session_.consume_search_result() != SearchPurpose::EngineMove) {
         return;
     }
-    if (active_search_purpose_ != SearchPurpose::EngineMove || !awaiting_engine_move_) {
-        return;
-    }
-    awaiting_engine_move_ = false;
-    pending_engine_turn_ = false;
-    active_search_purpose_ = SearchPurpose::None;
-    active_search_side_to_move_.reset();
 
+    session_.clear_queued_search(SearchPurpose::EngineMove);
     if (notation == QStringLiteral("0000")) {
+        session_.pause_clock(now_provider_());
+        session_.set_phase(SessionPhase::Idle);
         sync_board_from_game(
-            QStringLiteral("Engine returned no legal move. %1").arg(game_status_text()));
+            MainWindow::tr("Engine returned no legal move. %1").arg(game_status_text()));
         return;
     }
 
-    const auto parsed = legal_move_from_uci(game_.position(), notation);
+    const auto parsed =
+        eng::move_from_uci(session_.game().position(), notation.toLower().toStdString());
     if (!parsed.has_value()) {
-        sync_board_from_game(QStringLiteral("Engine returned illegal bestmove %1. %2")
+        session_.pause_clock(now_provider_());
+        session_.set_phase(SessionPhase::Idle);
+        sync_board_from_game(MainWindow::tr("Engine returned illegal bestmove %1. %2")
                                  .arg(notation, game_status_text()));
         return;
     }
@@ -1045,23 +931,32 @@ void MainWindow::handle_engine_bestmove(const QString& notation) {
     const std::optional<eng::PieceType> promotion =
         parsed->is_promotion() ? std::optional<eng::PieceType>{parsed->promotion_piece()}
                                : std::nullopt;
-    const auto attempt = game_.try_move(parsed->from(), parsed->to(), promotion);
+    const auto attempt =
+        session_.try_move(parsed->from(), parsed->to(), now_provider_(), promotion);
     if (attempt.kind != GuiGameState::MoveAttemptKind::Applied) {
-        sync_board_from_game(QStringLiteral("Engine move %1 could not be applied. %2")
+        if (session_.game().status().terminal) {
+            position_changed();
+        }
+        sync_board_from_game(MainWindow::tr("Engine move %1 could not be applied. %2")
                                  .arg(notation, game_status_text()));
         return;
     }
-    sync_board_from_game(QStringLiteral("Engine played %1. %2").arg(notation, game_status_text()));
+    position_changed();
+    sync_board_from_game(MainWindow::tr("Engine played %1. %2").arg(notation, game_status_text()));
     refresh_analysis_after_position_change();
 }
 
 void MainWindow::request_engine_move_if_needed() {
-    if (play_mode_ != GameSidebar::PlayMode::HumanVsEngine || !game_.is_at_latest_ply() ||
-        game_.status().terminal || !engine_to_move()) {
-        pending_engine_turn_ = false;
+    if (session_.phase() == SessionPhase::Idle) {
         return;
     }
-    if (awaiting_engine_move_) {
+    if (session_.config().mode != GameSidebar::PlayMode::HumanVsEngine ||
+        !session_.game().is_at_latest_ply() || session_.game().status().terminal ||
+        !engine_to_move()) {
+        session_.clear_queued_search(SearchPurpose::EngineMove);
+        return;
+    }
+    if (session_.active_search() == SearchPurpose::EngineMove) {
         return;
     }
     if (engine_controller_ == nullptr) {
@@ -1074,101 +969,118 @@ void MainWindow::request_engine_move_if_needed() {
         return;
     }
     if (state == EngineController::State::Stopped || state == EngineController::State::Failed) {
-        pending_engine_turn_ = true;
+        session_.queue_search(SearchPurpose::EngineMove);
+        session_.pause_clock(now_provider_());
         start_engine();
         return;
     }
     if (state == EngineController::State::Starting) {
-        pending_engine_turn_ = true;
+        session_.queue_search(SearchPurpose::EngineMove);
+        session_.pause_clock(now_provider_());
         return;
     }
     if (state == EngineController::State::Searching || state == EngineController::State::Stopping) {
-        pending_engine_turn_ = true;
-        if (active_search_purpose_ == SearchPurpose::Analysis &&
+        session_.pause_clock(now_provider_());
+        session_.queue_search(SearchPurpose::EngineMove);
+        if (session_.active_search() == SearchPurpose::Analysis &&
             state == EngineController::State::Searching) {
-            active_search_purpose_ = SearchPurpose::None;
-            active_search_side_to_move_.reset();
+            session_.cancel_search();
             engine_controller_->stop_search();
         }
     }
 }
 
 void MainWindow::start_engine_search_for_current_position() {
-    if (engine_controller_ == nullptr || game_.status().terminal || !engine_to_move()) {
+    if (engine_controller_ == nullptr || session_.game().status().terminal || !engine_to_move()) {
         return;
     }
 
-    const QString fen = QString::fromStdString(game_.position().to_fen());
+    const QString fen = QString::fromStdString(session_.game().position().to_fen());
     if (!engine_controller_->set_position_fen(fen)) {
-        sync_board_from_game(QStringLiteral("Engine is not ready for a position update."));
+        session_.pause_clock(now_provider_());
+        sync_board_from_game(MainWindow::tr("Engine is not ready for a position update."));
         return;
     }
+    const auto now = now_provider_();
+    session_.begin_turn(now);
+    const TimeControl time_control = session_.config().time_control;
     if (game_sidebar_ != nullptr) {
         game_sidebar_->begin_search(
-            QStringLiteral("engine move %1 ms").arg(settings_.engine_move_time_ms));
+            time_control.enabled ? tr("clock-managed engine move")
+                                 : tr("engine move %1 ms").arg(settings_.engine_move_time_ms));
     }
     if (evaluation_bar_ != nullptr) {
         evaluation_bar_->reset_to_neutral();
     }
-    if (!engine_controller_->go_movetime(settings_.engine_move_time_ms)) {
-        sync_board_from_game(QStringLiteral("Engine search could not start."));
+    const bool search_started =
+        time_control.enabled ? engine_controller_->go_clock(
+                                   session_.clock().remaining(eng::Color::White, now).count(),
+                                   session_.clock().remaining(eng::Color::Black, now).count(),
+                                   time_control.increment.count(), time_control.increment.count())
+                             : engine_controller_->go_movetime(settings_.engine_move_time_ms);
+    if (!search_started) {
+        session_.pause_clock(now);
+        sync_board_from_game(MainWindow::tr("Engine search could not start."));
         return;
     }
-    active_search_purpose_ = SearchPurpose::EngineMove;
-    active_search_side_to_move_ = game_.position().side_to_move();
-    awaiting_engine_move_ = true;
-    pending_engine_turn_ = false;
-    sync_board_from_game(
-        QStringLiteral("Engine thinking for %1 ms.").arg(settings_.engine_move_time_ms));
+    session_.begin_search(SearchPurpose::EngineMove, session_.game().position().side_to_move());
+
+    session_.clear_queued_search(SearchPurpose::EngineMove);
+    sync_board_from_game(time_control.enabled
+                             ? tr("Engine is thinking on the game clock.")
+                             : tr("Engine thinking for %1 ms.").arg(settings_.engine_move_time_ms));
     update_engine_actions();
 }
 
 void MainWindow::start_analysis_for_current_position() {
-    if (engine_controller_ == nullptr || analysis_paused_ || game_.status().terminal) {
+    if (engine_controller_ == nullptr || session_.analysis_paused() ||
+        session_.game().status().terminal ||
+        (session_.game().is_at_latest_ply() && engine_to_move())) {
         return;
     }
 
-    const QString fen = QString::fromStdString(game_.position().to_fen());
+    const QString fen = QString::fromStdString(session_.game().position().to_fen());
     if (!engine_controller_->set_position_fen(fen)) {
-        sync_board_from_game(QStringLiteral("Engine is not ready for analysis."));
+        sync_board_from_game(MainWindow::tr("Engine is not ready for analysis."));
         return;
     }
+    queued_info_.clear();
+    recent_samples_.clear();
     if (game_sidebar_ != nullptr) {
-        game_sidebar_->begin_search(QStringLiteral("continuous analysis"));
+        game_sidebar_->begin_search(MainWindow::tr("continuous analysis"));
     }
     if (evaluation_bar_ != nullptr) {
         evaluation_bar_->reset_to_neutral();
     }
     if (!engine_controller_->go_infinite()) {
-        sync_board_from_game(QStringLiteral("Engine analysis could not start."));
+        sync_board_from_game(MainWindow::tr("Engine analysis could not start."));
         return;
     }
-    active_search_purpose_ = SearchPurpose::Analysis;
-    active_search_side_to_move_ = game_.position().side_to_move();
-    pending_analysis_ = false;
-    sync_board_from_game(QStringLiteral("Analyzing current position."));
+    session_.begin_search(SearchPurpose::Analysis, session_.game().position().side_to_move());
+    session_.clear_queued_search(SearchPurpose::Analysis);
+    sync_board_from_game(MainWindow::tr("Analyzing current position."));
     update_engine_actions();
 }
 
 void MainWindow::refresh_analysis_after_position_change() {
-    if (analysis_paused_ || game_.status().terminal) {
-        pending_analysis_ = false;
-        if (active_search_purpose_ == SearchPurpose::Analysis && engine_controller_ != nullptr) {
-            active_search_purpose_ = SearchPurpose::None;
-            active_search_side_to_move_.reset();
+    if (session_.analysis_paused() || session_.game().status().terminal) {
+        session_.clear_queued_search(SearchPurpose::Analysis);
+        if (session_.active_search() == SearchPurpose::Analysis && engine_controller_ != nullptr) {
+            session_.cancel_search();
             engine_controller_->stop_search();
         }
         return;
     }
-    if (play_mode_ == GameSidebar::PlayMode::HumanVsEngine && engine_to_move()) {
+    if (session_.config().mode == GameSidebar::PlayMode::HumanVsEngine && engine_to_move()) {
         return;
     }
     request_analysis_for_current_position();
 }
 
 void MainWindow::request_analysis_for_current_position() {
-    if (engine_controller_ == nullptr || analysis_paused_ || game_.status().terminal) {
-        pending_analysis_ = false;
+    if (engine_controller_ == nullptr || session_.analysis_paused() ||
+        session_.game().status().terminal) {
+        session_.clear_queued_search(SearchPurpose::Analysis);
         return;
     }
 
@@ -1178,67 +1090,88 @@ void MainWindow::request_analysis_for_current_position() {
         return;
     }
     if (state == EngineController::State::Stopped || state == EngineController::State::Failed) {
-        pending_analysis_ = true;
+        session_.queue_search(SearchPurpose::Analysis);
         start_engine();
         return;
     }
     if (state == EngineController::State::Starting) {
-        pending_analysis_ = true;
-        sync_board_from_game(QStringLiteral("Analysis queued until engine is ready."));
+        session_.queue_search(SearchPurpose::Analysis);
+        sync_board_from_game(MainWindow::tr("Analysis queued until engine is ready."));
         return;
     }
     if (state == EngineController::State::Searching || state == EngineController::State::Stopping) {
-        pending_analysis_ = true;
-        if (active_search_purpose_ == SearchPurpose::Analysis &&
+        session_.queue_search(SearchPurpose::Analysis);
+        if (session_.active_search() == SearchPurpose::Analysis &&
             state == EngineController::State::Searching) {
+            session_.cancel_search();
             engine_controller_->stop_search();
         }
     }
 }
 
 bool MainWindow::human_can_move() const {
-    if (game_.status().terminal) {
+    if (session_.game().status().terminal) {
         return false;
     }
-    if (play_mode_ != GameSidebar::PlayMode::HumanVsEngine) {
-        return game_.is_at_latest_ply();
+    if (session_.config().mode != GameSidebar::PlayMode::HumanVsEngine) {
+        return session_.game().is_at_latest_ply();
     }
-    return game_.is_at_latest_ply() && !awaiting_engine_move_ && !engine_to_move();
+    return session_.game().is_at_latest_ply() &&
+           !(session_.active_search() == SearchPurpose::EngineMove) && !engine_to_move();
 }
 
 bool MainWindow::engine_to_move() const noexcept {
-    return play_mode_ == GameSidebar::PlayMode::HumanVsEngine &&
-           game_.position().side_to_move() == kEngineColor;
+    return session_.game().is_at_latest_ply() && session_.is_engine_to_move();
 }
 
 std::optional<eng::PieceType>
 MainWindow::choose_promotion_piece(const GuiGameState::MoveAttempt& attempt) {
-    QMessageBox box{this};
-    box.setWindowTitle(QStringLiteral("Promote Pawn"));
-    box.setText(QStringLiteral("Choose promotion piece"));
-    box.setIcon(QMessageBox::Question);
-    box.setWindowModality(Qt::WindowModal);
-
-    std::array<QPushButton*, 4> buttons{};
-    for (std::size_t index = 0; index < attempt.promotion_count && index < buttons.size();
-         ++index) {
-        buttons[index] =
-            box.addButton(promotion_name(attempt.promotion_pieces[index]), QMessageBox::AcceptRole);
-        if (index == 0U) {
-            box.setDefaultButton(buttons[index]);
+    QDialog dialog{this};
+    dialog.setObjectName(QStringLiteral("promotionDialog"));
+    dialog.setWindowTitle(tr("Promote Pawn"));
+    dialog.setWindowModality(Qt::WindowModal);
+    QVBoxLayout layout{&dialog};
+    QLabel heading{tr("Choose promotion piece")};
+    layout.addWidget(&heading);
+    QHBoxLayout choices;
+    layout.addLayout(&choices);
+    std::optional<eng::PieceType> chosen;
+    const auto side = session_.game().position().side_to_move();
+    for (std::size_t i = 0; i < attempt.promotion_count; ++i) {
+        const auto piece = attempt.promotion_pieces[i];
+        auto* button = new QToolButton(&dialog); // NOLINT(cppcoreguidelines-owning-memory)
+        button->setText(promotion_name(piece));
+        button->setAccessibleName(button->text());
+        button->setIcon(QIcon(board_widget_->piece_image(eng::Piece::make(side, piece), 52)));
+        button->setIconSize(QSize{52, 52});
+        button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        button->setFocusPolicy(Qt::StrongFocus);
+        choices.addWidget(button);
+        connect(button, &QToolButton::clicked, &dialog, [&dialog, &chosen, piece]() {
+            chosen = piece;
+            dialog.accept();
+        });
+        if (piece == eng::PieceType::Queen) {
+            button->setFocus();
         }
+        auto* enter = new QShortcut(QKeySequence{Qt::Key_Return},
+                                    button); // NOLINT(cppcoreguidelines-owning-memory)
+        enter->setContext(Qt::WidgetShortcut);
+        connect(enter, &QShortcut::activated, button, &QToolButton::click);
     }
-    box.addButton(QMessageBox::Cancel);
-    box.exec();
-
-    const auto* clicked = box.clickedButton();
-    for (std::size_t index = 0; index < attempt.promotion_count && index < buttons.size();
-         ++index) {
-        if (clicked == buttons[index]) {
-            return attempt.promotion_pieces[index];
+    QDialogButtonBox cancel{QDialogButtonBox::Cancel};
+    cancel.button(QDialogButtonBox::Cancel)->setAutoDefault(false);
+    connect(&cancel, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout.addWidget(&cancel);
+    connect(clock_timer_, &QTimer::timeout, &dialog, [this, &dialog]() {
+        if (session_.game().status().terminal) {
+            dialog.reject();
         }
+    });
+    if (dialog.exec() != QDialog::Accepted || session_.game().status().terminal) {
+        return {};
     }
-    return std::nullopt;
+    return chosen;
 }
 
 void MainWindow::sync_board_from_game(const QString& status_override) {
@@ -1246,61 +1179,177 @@ void MainWindow::sync_board_from_game(const QString& status_override) {
         return;
     }
 
-    board_widget_->set_position(game_.position());
-    board_widget_->set_active_side(game_.position().side_to_move());
-    board_widget_->set_last_move(game_.last_move());
-    board_widget_->set_selected_square(game_.selected_square());
-    board_widget_->set_legal_destinations(game_.legal_destinations());
-    board_widget_->set_check_square(game_.check_square());
-    const QString game_text = status_override.isEmpty() ? game_status_text() : status_override;
-    statusBar()->showMessage(QStringLiteral("%1 | %2").arg(game_text, engine_status_text()));
+    board_area_->show_evaluation(
+        !session_.game().status().terminal && !engine_to_move() &&
+        (!session_.analysis_paused() || evaluation_bar_->evaluation().has_value));
+    board_widget_->set_playable(human_can_move());
+    if (session_.clock().is_running() && !session_.game().status().terminal) {
+        if (!clock_timer_->isActive()) {
+            clock_timer_->start();
+        }
+    } else {
+        clock_timer_->stop();
+    }
+    board_widget_->set_position(session_.game().position());
+    board_widget_->set_active_side(session_.game().position().side_to_move());
+    board_widget_->set_last_move(session_.game().last_move());
+    board_widget_->set_selected_square(session_.game().selected_square());
+    board_widget_->set_legal_destinations(session_.game().legal_destinations());
+    board_widget_->set_check_square(session_.game().check_square());
+    if (evaluation_bar_ != nullptr) {
+        evaluation_bar_->set_orientation(board_bottom_color_);
+    }
+    const auto status_kind = session_.game().status().kind;
+    if (status_kind != announced_status_) {
+        announced_status_ = status_kind;
+        if (status_kind == GuiGameState::StatusKind::Check || session_.game().status().terminal) {
+            QAccessibleAnnouncementEvent announcement{this, game_status_text()};
+            QAccessible::updateAccessibility(&announcement);
+        }
+    }
+    const QString game_text = game_status_text();
+    QString notice = status_override;
+    if (notice.isEmpty()) {
+        if (engine_controller_->state() == EngineController::State::Failed &&
+            !engine_error_.isEmpty()) {
+            notice = tr("Engine error: %1").arg(engine_error_);
+        } else if (!session_.game().is_at_latest_ply()) {
+            notice = tr("Review · %1 of %2 · Return to the last move to play")
+                         .arg(session_.game().current_ply())
+                         .arg(session_.game().move_count());
+        } else if (session_.game().selected_square()) {
+            notice = tr("Choose a destination · Esc to cancel");
+        } else if (session_.active_search() == SearchPurpose::Analysis) {
+            notice = tr("Analyzing current position.");
+        } else if (saving_copy_) {
+            notice = tr("Main line only. Save a copy to preserve the original annotations.");
+        } else if (session_.game().move_count() == 0 && !session_.game().status().terminal) {
+            notice = tr("Arrow keys to move · Space to select · Esc to cancel");
+        } else {
+            notice = game_text;
+        }
+    }
+    statusBar()->showMessage(notice);
     if (game_sidebar_ != nullptr) {
+        update_player_display();
+        if (displayed_revision_ != revision_) {
+            game_sidebar_->set_game_state(session_.game());
+            displayed_revision_ = revision_;
+        }
         game_sidebar_->set_game_snapshot(GameSidebar::GameSnapshot{
-            .play_mode = play_mode_,
+            .play_mode = session_.config().mode,
             .game_status = game_text,
-            .engine_status = engine_status_text(),
-            .awaiting_engine_move = awaiting_engine_move_,
+            .awaiting_engine_move = (session_.active_search() == SearchPurpose::EngineMove),
             .engine_to_move = engine_to_move(),
-            .terminal = game_.status().terminal,
+            .terminal = session_.game().status().terminal,
         });
     }
+    const QString document_name =
+        pgn_path_.isEmpty() ? tr("Untitled") : QFileInfo{pgn_path_}.fileName();
+    setWindowTitle(tr("%1 — LocalChessEngine[*]").arg(document_name));
+    setWindowModified(session_.is_modified());
     update_engine_actions();
     update_pgn_actions();
 }
 
-QString MainWindow::game_status_text() const {
-    const auto& status = game_.status();
-    switch (status.kind) {
-    case GuiGameState::StatusKind::Playing:
-        return QStringLiteral("%1 to move").arg(color_name(status.side_to_move));
-    case GuiGameState::StatusKind::Check:
-        return QStringLiteral("%1 to move - check").arg(color_name(status.side_to_move));
-    case GuiGameState::StatusKind::Checkmate:
-        return QStringLiteral("Checkmate. %1 wins.").arg(color_name(status.winner));
-    case GuiGameState::StatusKind::Stalemate:
-        return QStringLiteral("Draw by stalemate.");
-    case GuiGameState::StatusKind::DrawFiftyMove:
-        return QStringLiteral("Draw by 50-move rule.");
-    case GuiGameState::StatusKind::DrawRepetition:
-        return QStringLiteral("Draw by threefold repetition.");
-    case GuiGameState::StatusKind::DrawInsufficientMaterial:
-        return QStringLiteral("Draw by insufficient material.");
+void MainWindow::update_player_display() {
+    if (board_area_ == nullptr) {
+        return;
     }
-    return QStringLiteral("Ready");
+    const auto& game = session_.game();
+    for (const auto side : {eng::Color::White, eng::Color::Black}) {
+        const auto tag = game.player_name(side);
+        QString name = color_name(side);
+        if (session_.config().mode == GameMode::HumanVsEngine) {
+            name = side == session_.human_color() ? tr("You") : tr("LocalChessEngine");
+        } else if (!tag.empty() && tag != "?" && tag != "White" && tag != "Black") {
+            name = QString::fromUtf8(tag.data(),
+                                     static_cast<qsizetype>(std::min<std::size_t>(tag.size(), 512)))
+                       .simplified();
+        }
+        const bool active = !game.status().terminal && game.position().side_to_move() == side;
+        const QString turn = active
+                                 ? (game.status().kind == GuiGameState::StatusKind::Check
+                                        ? tr("Check")
+                                        : (game.is_at_latest_ply() ? tr("To move") : tr("Review")))
+                                 : QString{};
+        board_area_->set_player(side == board_bottom_color_, side, name, format_clock(side), turn);
+    }
 }
 
-QString MainWindow::engine_status_text() const {
-    if (engine_controller_ == nullptr) {
-        return QStringLiteral("Engine: unavailable");
+QString MainWindow::format_clock(eng::Color color) const {
+    if (!session_.config().time_control.enabled) {
+        return {};
     }
-    const auto state = engine_controller_->state();
-    QString status = QStringLiteral("Engine: %1").arg(EngineController::state_name(state));
-    if (play_mode_ == GameSidebar::PlayMode::HumanVsEngine) {
-        status.append(QStringLiteral(" | Mode: vs engine"));
+    const auto remaining = session_.clock().remaining(color, now_provider_());
+    const qint64 total_ms = std::max<qint64>(0, remaining.count());
+    const qint64 total_seconds = total_ms / kMillisecondsPerSecond;
+    const qint64 minutes = total_seconds / kSecondsPerMinute;
+    const qint64 seconds = total_seconds % kSecondsPerMinute;
+    if (total_ms < kDetailedClockThresholdMs) {
+        return QStringLiteral("%1:%2.%3")
+            .arg(minutes)
+            .arg(seconds, 2, kDecimalBase, QLatin1Char('0'))
+            .arg((total_ms % kMillisecondsPerSecond) / kMillisecondsPerTenth);
     }
-    status.append(analysis_paused_ ? QStringLiteral(" | Analysis: paused")
-                                   : QStringLiteral(" | Analysis: auto"));
-    return status;
+    return QStringLiteral("%1:%2").arg(minutes).arg(seconds, 2, kDecimalBase, QLatin1Char('0'));
+}
+
+void MainWindow::refresh_clock() {
+    if (!session_.clock().is_running() || session_.game().status().terminal) {
+        clock_timer_->stop();
+        return;
+    }
+    const auto now = now_provider_();
+    if (const auto flagged = session_.clock().flagged_color(now); flagged.has_value()) {
+        if (engine_controller_ != nullptr &&
+            engine_controller_->state() == EngineController::State::Searching) {
+            engine_controller_->stop_search();
+        }
+
+        session_.clear_queued_search(SearchPurpose::EngineMove);
+        session_.cancel_search();
+        (void)session_.declare_timeout(*flagged, now);
+        position_changed();
+        sync_board_from_game(game_status_text());
+        return;
+    }
+    update_player_display();
+}
+
+QString MainWindow::game_status_text() const {
+    const auto& status = session_.game().status();
+    const auto side = status.side_to_move;
+    switch (status.kind) {
+    case GuiGameState::StatusKind::Playing:
+        return side == eng::Color::White ? tr("White to move") : tr("Black to move");
+    case GuiGameState::StatusKind::Check:
+        return tr("%1 to move - check").arg(color_name(status.side_to_move));
+    case GuiGameState::StatusKind::Checkmate:
+        return tr("Checkmate. %1 wins.").arg(color_name(status.winner));
+    case GuiGameState::StatusKind::Stalemate:
+        return tr("Draw by stalemate.");
+    case GuiGameState::StatusKind::DrawFiftyMove:
+        return tr("Draw by 50-move rule.");
+    case GuiGameState::StatusKind::DrawRepetition:
+        return tr("Draw by threefold repetition.");
+    case GuiGameState::StatusKind::DrawInsufficientMaterial:
+        return tr("Draw by insufficient material.");
+    case GuiGameState::StatusKind::Timeout:
+        if (status.winner == eng::Color::None) {
+            return tr("Time forfeit. %1").arg(tr("Draw by insufficient material."));
+        }
+        return tr("Time forfeit. %1 wins.").arg(color_name(status.winner));
+    case GuiGameState::StatusKind::Resignation:
+        if (status.winner == eng::Color::None) {
+            return tr("Game drawn.");
+        }
+        return tr("Resignation. %1 wins.").arg(color_name(status.winner));
+    case GuiGameState::StatusKind::Adjudicated:
+        return status.winner == eng::Color::None ? tr("Game drawn.")
+                                                 : tr("%1 wins.").arg(color_name(status.winner));
+    }
+    return MainWindow::tr("Ready");
 }
 
 QString MainWindow::default_engine_path() {
@@ -1373,17 +1422,19 @@ void MainWindow::update_engine_actions() {
     if (start_engine_action_ != nullptr) {
         start_engine_action_->setEnabled(stopped);
     }
-    const bool can_toggle_analysis = !game_.status().terminal;
-    const bool analysis_active =
-        active_search_purpose_ == SearchPurpose::Analysis || pending_analysis_;
+    const bool can_toggle_analysis = !session_.game().status().terminal && !engine_to_move();
+    const bool analysis_active = session_.active_search() == SearchPurpose::Analysis ||
+                                 (session_.pending_search() == SearchPurpose::Analysis);
     if (analysis_toggle_action_ != nullptr) {
         analysis_toggle_action_->setEnabled(can_toggle_analysis);
-        if (analysis_paused_) {
-            analysis_toggle_action_->setText(QStringLiteral("&Resume Analysis"));
-        } else if (analysis_active) {
-            analysis_toggle_action_->setText(QStringLiteral("&Pause Analysis"));
-        } else {
-            analysis_toggle_action_->setText(QStringLiteral("&Analyze Current Position"));
+        const auto caption = analysis_active ? tr("&Pause Analysis") : tr("&Analyze");
+        if (analysis_toggle_action_->text() != caption) {
+            analysis_toggle_action_->setText(caption);
+            analysis_toggle_action_->setIcon(
+                analysis_active ? QIcon::fromTheme(QStringLiteral("pause.circle"),
+                                                   style()->standardIcon(QStyle::SP_MediaPause))
+                                : QIcon::fromTheme(QStringLiteral("chart.xyaxis.line"),
+                                                   style()->standardIcon(QStyle::SP_MediaPlay)));
         }
     }
     if (stop_search_action_ != nullptr) {
@@ -1396,75 +1447,33 @@ void MainWindow::update_engine_actions() {
     if (restart_engine_action_ != nullptr) {
         restart_engine_action_->setEnabled(true);
     }
-    if (play_engine_action_ != nullptr &&
-        play_engine_action_->isChecked() != (play_mode_ == GameSidebar::PlayMode::HumanVsEngine)) {
-        play_engine_action_->setChecked(play_mode_ == GameSidebar::PlayMode::HumanVsEngine);
+    if (resign_action_ != nullptr) {
+        resign_action_->setEnabled(session_.game().is_at_latest_ply() &&
+                                   !session_.game().status().terminal &&
+                                   session_.game().move_count() > 0U);
     }
     if (game_sidebar_ != nullptr) {
         game_sidebar_->set_engine_state(state);
-        game_sidebar_->set_controls(GameSidebar::Controls{
-            .can_toggle_analysis = can_toggle_analysis,
-            .analysis_paused = analysis_paused_,
-            .analysis_active = analysis_active,
-            .can_stop_search = state == EngineController::State::Searching ||
-                               state == EngineController::State::Stopping,
-        });
     }
 }
 
 void MainWindow::update_pgn_actions() {
     if (save_pgn_action_ != nullptr) {
-        save_pgn_action_->setEnabled(true);
+        save_pgn_action_->setEnabled(!document_busy_);
     }
     if (save_pgn_as_action_ != nullptr) {
-        save_pgn_as_action_->setEnabled(true);
+        save_pgn_as_action_->setEnabled(!document_busy_);
     }
     if (first_move_action_ != nullptr) {
-        first_move_action_->setEnabled(game_.current_ply() > 0U);
+        first_move_action_->setEnabled(session_.game().current_ply() > 0U);
     }
     if (previous_move_action_ != nullptr) {
-        previous_move_action_->setEnabled(game_.current_ply() > 0U);
+        previous_move_action_->setEnabled(session_.game().current_ply() > 0U);
     }
     if (next_move_action_ != nullptr) {
-        next_move_action_->setEnabled(game_.current_ply() < game_.move_count());
+        next_move_action_->setEnabled(session_.game().current_ply() < session_.game().move_count());
     }
     if (last_move_action_ != nullptr) {
-        last_move_action_->setEnabled(game_.current_ply() < game_.move_count());
+        last_move_action_->setEnabled(session_.game().current_ply() < session_.game().move_count());
     }
-}
-
-void MainWindow::install_status_bar_branding() {
-    constexpr int kBrandingIconPx = 18;
-    auto* branding = new QLabel(statusBar()); // NOLINT(cppcoreguidelines-owning-memory)
-    branding->setPixmap(render_app_icon_pixmap(kBrandingIconPx, devicePixelRatioF()));
-    branding->setFixedSize(kBrandingIconPx, kBrandingIconPx);
-    branding->setToolTip(QStringLiteral("LocalChessEngine"));
-    branding->setContentsMargins(0, 0, 0, 0);
-    statusBar()->addPermanentWidget(branding);
-}
-
-void MainWindow::show_about_dialog() {
-    constexpr int kAboutIconPx = 128;
-    QMessageBox dialog(this);
-    dialog.setWindowTitle(QStringLiteral("About LocalChessEngine"));
-    dialog.setTextFormat(Qt::PlainText);
-    dialog.setIconPixmap(render_app_icon_pixmap(kAboutIconPx, devicePixelRatioF()));
-    dialog.setText(
-        QStringLiteral("LocalChessEngine %1").arg(QCoreApplication::applicationVersion()));
-    dialog.setInformativeText(QStringLiteral(
-        "Local-first chess engine and Qt Widgets desktop shell for macOS on Apple Silicon.\n\n"
-        "The UCI engine remains available as a separate command-line executable."));
-    dialog.setStandardButtons(QMessageBox::Ok);
-    dialog.exec();
-}
-
-void MainWindow::show_license_dialog() {
-    QMessageBox::information(
-        this, QStringLiteral("Third-Party Notices"),
-        QStringLiteral(
-            "Qt 6 Core, Gui, Widgets, Svg and SvgWidgets are dynamically linked under the Qt "
-            "LGPLv3/commercial licensing model.\n\n"
-            "Project code and self-authored SVG chess pieces are licensed under MIT.\n\n"
-            "Release bundles include full notices, license texts, Qt relink instructions, and "
-            "corresponding source materials under Contents/Resources/Legal."));
 }

@@ -1,29 +1,54 @@
-find_package(Qt6 REQUIRED COMPONENTS Widgets Svg SvgWidgets)
+add_library(localchessengine_gui_domain STATIC
+    src/game_session.cpp
+    src/game_session.hpp
+    src/game_session_controller.cpp
+    src/game_session_controller.hpp
+    src/game_state.cpp
+    src/game_state.hpp
+    src/pgn.cpp
+    src/pgn.hpp
+)
 
-qt_standard_project_setup()
+localchessengine_apply_common_target_settings(localchessengine_gui_domain)
+localchessengine_apply_sanitizer(localchessengine_gui_domain)
+
+target_link_libraries(localchessengine_gui_domain PUBLIC
+    localchessengine_core
+)
+
+target_include_directories(localchessengine_gui_domain PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+if(NOT LOCALCHESSENGINE_BUILD_GUI)
+    return()
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS LinguistTools Widgets Svg)
+qt_standard_project_setup(I18N_SOURCE_LANGUAGE en I18N_TRANSLATED_LANGUAGES es)
 
 qt_add_resources(LOCALCHESSENGINE_GUI_RESOURCES
     resources/pieces.qrc
     resources/app.qrc
 )
-
-set(LOCALCHESSENGINE_APP_ICON
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos/AppIcon.icns"
-)
+set(LOCALCHESSENGINE_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos/AppIcon.icns")
 set_source_files_properties("${LOCALCHESSENGINE_APP_ICON}" PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources"
 )
 
-qt_add_executable(localchessengine_gui
-    MACOSX_BUNDLE
-    ${LOCALCHESSENGINE_GUI_RESOURCES}
-    ${LOCALCHESSENGINE_APP_ICON}
+add_library(localchessengine_gui_ui STATIC
     src/app_icon.cpp
     src/app_icon.hpp
     src/app_settings.cpp
     src/app_settings.hpp
+    src/board_accessibility.cpp
+    src/board_accessibility.hpp
+    src/board_geometry.cpp
+    src/board_geometry.hpp
     src/board_widget.cpp
     src/board_widget.hpp
+    src/board_viewport.cpp
+    src/board_viewport.hpp
     src/engine_controller.cpp
     src/engine_controller.hpp
     src/engine_info_panel.cpp
@@ -34,25 +59,55 @@ qt_add_executable(localchessengine_gui
     src/evaluation_display.hpp
     src/game_sidebar.cpp
     src/game_sidebar.hpp
-    src/game_state.cpp
-    src/game_state.hpp
-    src/main.cpp
     src/main_window.cpp
+    src/main_window_actions.cpp
+    src/main_window_documents.cpp
     src/main_window.hpp
-    src/pgn.cpp
-    src/pgn.hpp
+    src/move_list_model.cpp
+    src/move_list_model.hpp
+    src/new_game_dialog.cpp
+    src/new_game_dialog.hpp
     src/preferences_dialog.cpp
     src/preferences_dialog.hpp
+    src/translation_manager.cpp
+    src/translation_manager.hpp
+)
+
+set_target_properties(localchessengine_gui_ui PROPERTIES AUTOMOC ON)
+
+localchessengine_apply_common_target_settings(localchessengine_gui_ui)
+localchessengine_apply_sanitizer(localchessengine_gui_ui)
+
+target_link_libraries(localchessengine_gui_ui PUBLIC
+    localchessengine_gui_domain
+    Qt6::Widgets
+    Qt6::Svg
+)
+
+target_include_directories(localchessengine_gui_ui PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+qt_add_translations(localchessengine_gui_ui
+    SOURCE_TARGETS localchessengine_gui_ui
+    TS_FILES "${CMAKE_CURRENT_SOURCE_DIR}/resources/i18n/localchessengine_es.ts"
+             "${CMAKE_CURRENT_SOURCE_DIR}/resources/i18n/localchessengine_en.ts"
+    RESOURCE_PREFIX "/i18n"
+    NO_GENERATE_PLURALS_TS_FILE
+)
+
+qt_add_executable(localchessengine_gui
+    MACOSX_BUNDLE
+    ${LOCALCHESSENGINE_GUI_RESOURCES}
+    ${LOCALCHESSENGINE_APP_ICON}
+    src/main.cpp
 )
 
 localchessengine_apply_common_target_settings(localchessengine_gui)
 localchessengine_apply_sanitizer(localchessengine_gui)
 
 target_link_libraries(localchessengine_gui PRIVATE
-    localchessengine_core
-    Qt6::Widgets
-    Qt6::Svg
-    Qt6::SvgWidgets
+    localchessengine_gui_ui
 )
 
 set_target_properties(localchessengine_gui PROPERTIES

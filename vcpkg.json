@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "localchessengine",
-  "version-string": "0.1.0",
+  "version-string": "0.3.0",
   "builtin-baseline": "99a97de2cb371449d4fb9dc970f2ac562d689ec2",
   "dependencies": [
     "doctest",
@@ -9,9 +9,17 @@
       "name": "qtbase",
       "default-features": false,
       "features": [
+        "testlib",
         "widgets"
       ]
     },
-    "qtsvg"
+    "qtsvg",
+    {
+      "name": "qttools",
+      "default-features": false,
+      "features": [
+        "linguist"
+      ]
+    }
   ]
 }

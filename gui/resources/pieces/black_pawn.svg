@@ -1,14 +1,9 @@
-<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <!-- Head -->
-  <circle cx="64" cy="42" r="12" fill="#1c2220" stroke="#d8cfb8" stroke-width="2"/>
-  <!-- Collar (small flared ring under the head) -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round"
-        d="M 52 54 L 76 54 L 78 60 L 50 60 Z"/>
-  <!-- Body -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round"
-        d="M 54 60 C 51 72 47 84 41 96 L 87 96 C 81 84 77 72 74 60 Z"/>
-  <!-- Base -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round"
-        d="M 38 96 L 90 96 L 94 102 L 98 108 L 98 118 L 30 118 L 30 108 L 34 102 Z"/>
+  <!-- Original LocalChessEngine artwork. Optical axis 64, shared baseline 116. -->
+  <g fill="#162421" stroke="#f4e9d3" stroke-width="3.25" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M39 98 Q39 91 47 83 Q55 74 55 60 A17 17 0 1 1 73 60 Q73 74 81 83 Q89 91 89 98Z"/>
+    <path d="M49 60 H79 A4 4 0 0 1 79 68 H49 A4 4 0 0 1 49 60Z"/>
+    <path d="M31 112 Q31 104 41 98 H87 Q97 104 97 112 V116 H31Z"/>
+    <path fill="none" d="M39 108 H89"/>
+  </g>
 </svg>

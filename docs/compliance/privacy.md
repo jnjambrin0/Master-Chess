@@ -1,6 +1,6 @@
 # Privacy And Local-First Policy
 
-LocalChessEngine is designed as a local-first desktop engine and GUI. The v0.2
+LocalChessEngine is designed as a local-first desktop engine and GUI. The v0.3
 engine, GUI, trainer smoke flows, and validation scripts do not send telemetry,
 game records, positions, PGN files, training data, or preferences by default.
 
@@ -30,6 +30,5 @@ The following paths are intentionally explicit and operator-driven:
 
 ## Release Validation
 
-Before public distribution, TASK-047 validation must include source review for
-URL/network call sites and generated evidence showing that optional dataset or
-OpenBench paths are documented as explicit user actions.
+Before distributing binaries, review network calls and confirm the optional
+dataset and OpenBench workflows are documented as explicit user actions.

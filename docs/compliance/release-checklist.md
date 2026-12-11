@@ -2,6 +2,36 @@
 
 This checklist is the release packaging gate for macOS v0.2 and later.
 
+## Local v0.3 review build
+
+Publishing the source tree is separate from distributing an app or DMG. For a local
+package, first build [Release](../../README.md#quick-start) and make sure the vcpkg
+downloads include the corresponding dependency sources. Use Python 3.11 or newer,
+`zstd` and the macOS packaging tools. The unsigned mode skips Developer ID discovery
+and submission to Apple.
+
+```sh
+python3 tools/package_macos_release.py --unsigned --skip-build \
+  --out-dir build/release-package/review --compliance-dir build/compliance/review
+```
+
+The packaging script runs the compliance check. Signing and Gatekeeper are optional
+diagnostics for this local build. The mounted DMG, packaged bench and GUI smoke tests
+are required. The app dynamically links Qt Core, Gui, Widgets and Svg. Qt Test and
+qttools/Linguist are build-time dependencies. The legal archive includes their upstream
+source inputs and libpng provenance. The English and Spanish catalogs and piece SVGs
+are original MIT-licensed work. Record the source revision, package hashes and
+verification results together for each build.
+
+Inspect required report records for staged and mounted bench (18417), staged and mounted GUI
+smokes, mount metadata and detach. A zero exit from hdiutil without parsed mount metadata is a
+failure. The parser separates plist stdout from stderr warnings; mounted checks always detach
+on exceptions and GUI smokes use isolated temporary QSettings. Run the packaging policy tests:
+
+```sh
+python3 tools/package_macos_release_test.py
+```
+
 ## Legal Inputs
 
 - `LICENSE` exists and records the project MIT license.
@@ -53,15 +83,13 @@ signing.
   packaged app.
 - `LocalChessEngine.app/Contents/MacOS/localchessengine_gui --smoke-exit`
   passes from the packaged app.
-- `tools/reports/task-047-validation.md` records commands, outputs, hashes, and
-  any notarization submission identifier.
+- Record commands, hashes, outcomes and the notarization submission identifier
+  in the release log. Exclude credentials and private paths.
 
 ## Rollback
 
-If notarization fails for product code reasons, keep TASK-047 in `In Progress`
-with the failing log and fix the package. If notarization fails because the
-Apple Developer account, team, agreements, or keychain profile are unavailable,
-move TASK-047 to `Blocked` and record the exact unblock condition.
+If verification fails, hold the binary release. Preserve the diagnostics, resolve the
+code or account issue and repeat the affected checks before distributing the DMG.
 
 ## References
 

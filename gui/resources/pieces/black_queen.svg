@@ -1,24 +1,15 @@
-<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <!-- Five-point crown (spikes) -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round"
-        d="M 36 32 L 38 22 L 45 30 L 50 18 L 57 30 L 64 14 L 71 30 L 78 18 L 83 30 L 90 22 L 92 32 Z"/>
-  <!-- Orbs on each spike tip -->
-  <circle cx="38" cy="22" r="3" fill="#1c2220" stroke="#d8cfb8" stroke-width="2"/>
-  <circle cx="50" cy="18" r="3" fill="#1c2220" stroke="#d8cfb8" stroke-width="2"/>
-  <circle cx="64" cy="14" r="3" fill="#1c2220" stroke="#d8cfb8" stroke-width="2"/>
-  <circle cx="78" cy="18" r="3" fill="#1c2220" stroke="#d8cfb8" stroke-width="2"/>
-  <circle cx="90" cy="22" r="3" fill="#1c2220" stroke="#d8cfb8" stroke-width="2"/>
-  <!-- Coronet headband -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round"
-        d="M 34 32 L 94 32 L 96 40 L 32 40 Z"/>
-  <!-- Neck / collar -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round"
-        d="M 44 40 L 84 40 L 78 50 L 50 50 Z"/>
-  <!-- Body (bell) -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round"
-        d="M 50 50 C 44 64 38 84 36 100 L 92 100 C 90 84 84 64 78 50 Z"/>
-  <!-- Base -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round"
-        d="M 34 100 L 94 100 L 98 106 L 100 112 L 100 118 L 28 118 L 28 112 L 30 106 Z"/>
+  <!-- Original LocalChessEngine artwork. Optical axis 64, shared baseline 116. -->
+  <g fill="#162421" stroke="#f4e9d3" stroke-width="3.25" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M48 66 C48 80 38 92 31 98 H97 C90 92 80 80 80 66Z"/>
+    <path d="M39 60 L20 30 L44 46 L41 21 L56 42 L64 14 L72 42 L87 21 L84 46 L108 30 L89 60Z"/>
+    <circle cx="20" cy="30" r="5"/>
+    <circle cx="41" cy="21" r="5"/>
+    <circle cx="64" cy="14" r="5"/>
+    <circle cx="87" cy="21" r="5"/>
+    <circle cx="108" cy="30" r="5"/>
+    <path d="M40 58 H88 Q93 58 93 63 Q93 68 88 68 H40 Q35 68 35 63 Q35 58 40 58Z"/>
+    <path d="M22 112 Q22 104 32 98 H96 Q106 104 106 112 V116 H22Z"/>
+    <path fill="none" d="M30 108 H98"/>
+  </g>
 </svg>

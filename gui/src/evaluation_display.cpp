@@ -1,5 +1,7 @@
 #include "evaluation_display.hpp"
 
+#include <QCoreApplication>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -11,6 +13,7 @@ constexpr double kEvaluationBarMaxSwing = 0.46;
 constexpr double kEvaluationBarScaleCp = 360.0;
 constexpr double kEvaluationBarMinFraction = 0.04;
 constexpr double kEvaluationBarMaxFraction = 0.96;
+constexpr double kNeutralFraction = 0.5;
 
 [[nodiscard]] bool should_invert_for_side(eng::Color side_to_move) noexcept {
     return side_to_move == eng::Color::Black;
@@ -22,6 +25,24 @@ constexpr double kEvaluationBarMaxFraction = 0.96;
 }
 
 } // namespace
+
+QString engine_state_text(EngineController::State state) {
+    switch (state) {
+    case EngineController::State::Stopped:
+        return QCoreApplication::translate("EngineState", "Stopped");
+    case EngineController::State::Starting:
+        return QCoreApplication::translate("EngineState", "Starting");
+    case EngineController::State::Ready:
+        return QCoreApplication::translate("EngineState", "Ready");
+    case EngineController::State::Searching:
+        return QCoreApplication::translate("EngineState", "Searching");
+    case EngineController::State::Stopping:
+        return QCoreApplication::translate("EngineState", "Stopping");
+    case EngineController::State::Failed:
+        return QCoreApplication::translate("EngineState", "Failed");
+    }
+    return {};
+}
 
 EngineController::ScoreBound invert_score_bound(EngineController::ScoreBound bound) noexcept {
     switch (bound) {
@@ -61,7 +82,8 @@ QString format_bound_prefix(EngineController::ScoreBound bound) {
 double white_fraction_from_cp(int score_cp) noexcept {
     const double swing =
         kEvaluationBarMaxSwing * std::tanh(static_cast<double>(score_cp) / kEvaluationBarScaleCp);
-    return std::clamp(0.5 + swing, kEvaluationBarMinFraction, kEvaluationBarMaxFraction);
+    return std::clamp(kNeutralFraction + swing, kEvaluationBarMinFraction,
+                      kEvaluationBarMaxFraction);
 }
 
 double white_fraction_from_mate(int mate) noexcept {
@@ -71,7 +93,7 @@ double white_fraction_from_mate(int mate) noexcept {
     if (mate < 0) {
         return kEvaluationBarMinFraction;
     }
-    return 0.5;
+    return kNeutralFraction;
 }
 
 EvaluationDisplay neutral_evaluation_display() {
@@ -81,7 +103,7 @@ EvaluationDisplay neutral_evaluation_display() {
                              .white_score_cp = 0,
                              .white_mate = 0,
                              .graph_score_cp = 0,
-                             .white_fraction = 0.5,
+                             .white_fraction = kNeutralFraction,
                              .bound = EngineController::ScoreBound::Exact,
                              .text = format_evaluation_cp(0)};
 }

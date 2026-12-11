@@ -23,7 +23,10 @@ class GuiGameState final {
         Stalemate,
         DrawFiftyMove,
         DrawRepetition,
-        DrawInsufficientMaterial
+        DrawInsufficientMaterial,
+        Timeout,
+        Resignation,
+        Adjudicated
     };
 
     struct GameStatus {
@@ -53,6 +56,10 @@ class GuiGameState final {
         return previous_keys_;
     }
     [[nodiscard]] const std::vector<eng::Move>& moves() const noexcept { return moves_; }
+    [[nodiscard]] std::string_view player_name(eng::Color side) const noexcept {
+        return gui::pgn::header_value(pgn_headers_, side == eng::Color::White ? "White" : "Black");
+    }
+    [[nodiscard]] const std::vector<std::string>& notation() const noexcept { return notation_; }
     [[nodiscard]] const eng::Position& initial_position() const noexcept {
         return initial_position_;
     }
@@ -74,6 +81,9 @@ class GuiGameState final {
     [[nodiscard]] bool go_to_ply(std::size_t ply);
     [[nodiscard]] bool load_pgn_game(const gui::pgn::Game& game);
     [[nodiscard]] gui::pgn::Game to_pgn_game() const;
+    void set_pgn_header(std::string name, std::string value);
+    [[nodiscard]] bool declare_timeout(eng::Color losing_color);
+    [[nodiscard]] bool resign(eng::Color resigning_color);
     [[nodiscard]] std::vector<eng::Square> legal_destinations_for(eng::Square square) const;
     [[nodiscard]] bool destination_is_legal(eng::Square square) const;
     [[nodiscard]] MoveAttempt try_move(eng::Square from_square, eng::Square to_square,
@@ -93,9 +103,11 @@ class GuiGameState final {
     eng::Position initial_position_{eng::Position::startpos()};
     eng::Position position_{eng::Position::startpos()};
     std::vector<eng::Move> moves_;
+    std::vector<std::string> notation_;
     std::vector<eng::ZobristKey> previous_keys_;
     std::vector<gui::pgn::Header> pgn_headers_;
     std::string pgn_result_{"*"};
+    std::string termination_;
     std::size_t current_ply_{0};
     std::optional<eng::Move> last_move_;
     std::optional<eng::Square> selected_square_;

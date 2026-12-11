@@ -1,20 +1,12 @@
-<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <!-- Latin cross finial -->
-  <path fill="#f4efe3" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round"
-        d="M 60 8 L 68 8 L 68 18 L 76 18 L 76 26 L 68 26 L 68 34 L 60 34 L 60 26 L 52 26 L 52 18 L 60 18 Z"/>
-  <!-- Orb beneath the cross -->
-  <circle cx="64" cy="40" r="6" fill="#f4efe3" stroke="#1a1a1a" stroke-width="2"/>
-  <!-- Crown band -->
-  <path fill="#f4efe3" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round"
-        d="M 46 46 L 82 46 L 86 54 L 42 54 Z"/>
-  <!-- Neck collar -->
-  <path fill="#f4efe3" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round"
-        d="M 48 54 L 80 54 L 76 62 L 52 62 Z"/>
-  <!-- Body (bell, slightly stockier than queen) -->
-  <path fill="#f4efe3" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round"
-        d="M 52 62 C 44 76 36 90 32 100 L 96 100 C 92 90 84 76 76 62 Z"/>
-  <!-- Base -->
-  <path fill="#f4efe3" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round"
-        d="M 32 100 L 96 100 L 100 106 L 102 112 L 102 118 L 26 118 L 26 112 L 28 106 Z"/>
+  <!-- Original LocalChessEngine artwork. Optical axis 64, shared baseline 116. -->
+  <g fill="#fffaf0" stroke="#202c29" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M47 66 C47 80 37 92 30 98 H98 C91 92 81 80 81 66Z"/>
+    <path d="M59 8 H69 V17 H78 V26 H69 V39 H59 V26 H50 V17 H59Z"/>
+    <path d="M40 60 C14 35 43 23 64 41 C85 23 114 35 88 60Z"/>
+    <path fill="none" d="M64 42 V53"/>
+    <path d="M40 58 H88 Q94 58 94 63 Q94 68 88 68 H40 Q34 68 34 63 Q34 58 40 58Z"/>
+    <path d="M21 112 Q21 104 31 98 H97 Q107 104 107 112 V116 H21Z"/>
+    <path fill="none" d="M29 108 H99"/>
+  </g>
 </svg>

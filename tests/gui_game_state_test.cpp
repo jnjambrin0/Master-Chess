@@ -167,4 +167,33 @@ TEST_CASE("GUI game state detects threefold repetition from current game history
     CHECK(game.status().terminal);
 }
 
+TEST_CASE("GUI game state records timeout as a terminal PGN result") {
+    GuiGameState game;
+
+    REQUIRE(game.declare_timeout(eng::Color::White));
+    CHECK(game.status().kind == GuiGameState::StatusKind::Timeout);
+    CHECK(game.status().terminal);
+    CHECK(game.status().winner == eng::Color::Black);
+
+    const auto pgn = game.to_pgn_game();
+    CHECK(pgn.result == "0-1");
+    CHECK(gui::pgn::header_value(pgn.headers, "Termination") == "time forfeit");
+    CHECK(game.try_move(square(file_e, rank_2), square(file_e, rank_4)).kind ==
+          GuiGameState::MoveAttemptKind::GameOver);
+}
+
+TEST_CASE("GUI game state records resignation and rejects an invalid resigning color") {
+    GuiGameState game;
+
+    CHECK_FALSE(game.resign(eng::Color::None));
+    CHECK_FALSE(game.status().terminal);
+    REQUIRE(game.resign(eng::Color::Black));
+    CHECK(game.status().kind == GuiGameState::StatusKind::Resignation);
+    CHECK(game.status().winner == eng::Color::White);
+
+    const auto pgn = game.to_pgn_game();
+    CHECK(pgn.result == "1-0");
+    CHECK(gui::pgn::header_value(pgn.headers, "Termination") == "resignation");
+}
+
 // NOLINTEND(readability-identifier-length)

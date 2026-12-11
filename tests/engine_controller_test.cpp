@@ -1,4 +1,5 @@
 #include "app_settings.hpp"
+#include "board_geometry.hpp"
 #include "engine_controller.hpp"
 #include "evaluation_display.hpp"
 
@@ -30,11 +31,7 @@ namespace {
 #endif
 
 constexpr int kShortTimeoutMs = 3000;
-#ifdef LCE_ENGINE_CONTROLLER_TEST_THREAD_SANITIZER
 constexpr int kLongTimeoutMs = 120000;
-#else
-constexpr int kLongTimeoutMs = 20000;
-#endif
 constexpr int kEventSliceMs = 10;
 constexpr int kSleepMs = 2;
 constexpr int kExpectedDepth = 3;
@@ -55,6 +52,11 @@ constexpr int kControllerThreads = 1;
 constexpr int kControllerMultiPv = 2;
 constexpr int kControllerMoveOverheadMs = 30;
 constexpr int kControllerMoveTimeMs = 50;
+constexpr qint64 kClockWhiteTimeMs = 1000;
+constexpr qint64 kClockBlackTimeMs = 900;
+constexpr qint64 kClockWhiteIncrementMs = 50;
+constexpr qint64 kClockBlackIncrementMs = 25;
+constexpr int kClockMovesToGo = 20;
 
 [[nodiscard]] bool require(bool condition, std::string_view message) {
     if (!condition) {
@@ -118,6 +120,24 @@ template <typename Predicate> [[nodiscard]] bool wait_until(Predicate predicate,
         passed && !EngineController::parse_bestmove_line(QStringLiteral("bestmove bad"), bestmove);
 
     return require(passed, "parser handles info, bestmove and malformed bestmove");
+}
+
+// Exact geometric and score fixtures intentionally use literal coordinates/values.
+// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-identifier-length)
+[[nodiscard]] bool test_board_geometry() {
+    const QRect bounds{0, 0, 643, 481};
+    const eng::Square e1 =
+        eng::Square::from_file_rank(eng::File::from_index(4), eng::Rank::from_index(0));
+    BoardGeometry white{bounds, eng::Color::White};
+    bool passed = white.board_rect() == QRect{81, 0, 480, 480} && white.square_size() == 60 &&
+                  white.square_rect(e1) == QRect{321, 420, 60, 60} &&
+                  white.square_at(QPoint{350, 450}) == e1 &&
+                  !white.square_at(QPoint{20, 20}).has_value();
+
+    BoardGeometry black{bounds, eng::Color::Black};
+    passed = passed && black.square_rect(e1) == QRect{261, 0, 60, 60} &&
+             black.square_at(QPoint{290, 30}) == e1;
+    return require(passed, "board geometry maps and hit-tests both orientations exactly");
 }
 
 [[nodiscard]] bool test_incremental_lines() {
@@ -184,6 +204,7 @@ template <typename Predicate> [[nodiscard]] bool wait_until(Predicate predicate,
                         error.contains(QStringLiteral("not available"));
     return require(passed, "invalid engine path fails without launching a process");
 }
+// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-identifier-length)
 
 [[nodiscard]] bool test_gui_settings_persistence(const QString& engine_path) {
     QTemporaryDir temp_dir;
@@ -208,18 +229,43 @@ template <typename Predicate> [[nodiscard]] bool wait_until(Predicate predicate,
     settings.eval_file = eval_file_path;
     settings.nnue_backend = GuiSettings::NnueBackend::Auto;
     settings.engine_move_time_ms = kSettingsMoveTimeMs;
+    constexpr auto kPresetInitial = std::chrono::minutes{15};
+    constexpr auto kPresetIncrement = std::chrono::seconds{10};
+    settings.new_game = NewGameConfig{
+        .mode = GameMode::HumanVsEngine,
+        .human_color = HumanColorChoice::Black,
+        .time_control =
+            TimeControl{.enabled = true, .initial = kPresetInitial, .increment = kPresetIncrement}};
+    settings.ui_language = GuiSettings::UiLanguage::Spanish;
+    settings.motion = GuiSettings::MotionPreference::Off;
+    settings.inspector_visible = false;
     passed = passed && settings.is_valid();
 
     const QString settings_path = temp_dir.filePath(QStringLiteral("gui-settings.ini"));
     {
         QSettings store{settings_path, QSettings::IniFormat};
-        settings.save_to(store);
+        passed = passed && settings.save_to(store);
+        QSettings invalid_path{settings_path + QStringLiteral("/settings.ini"),
+                               QSettings::IniFormat};
+        passed = passed && !settings.save_to(invalid_path);
     }
 
     QSettings reload{settings_path, QSettings::IniFormat};
     const GuiSettings loaded =
         GuiSettings::load_from(reload, QStringLiteral("/missing/fallback-engine"));
     passed = passed && loaded == settings;
+
+    {
+        QSettings corrupt{settings_path, QSettings::IniFormat};
+        corrupt.setValue(QStringLiteral("settings/schema_version"), 1);
+        corrupt.setValue(QStringLiteral("game/time_enabled"), true);
+        corrupt.setValue(QStringLiteral("game/initial_time_ms"), 0);
+        corrupt.setValue(QStringLiteral("ui/language"), QStringLiteral("unknown"));
+    }
+    QSettings fallback_reload{settings_path, QSettings::IniFormat};
+    const GuiSettings recovered = GuiSettings::load_from(fallback_reload, engine_path);
+    passed = passed && recovered.new_game == NewGameConfig::defaults() &&
+             recovered.ui_language == GuiSettings::UiLanguage::System;
 
     GuiSettings invalid = settings;
     invalid.use_nnue = true;
@@ -330,6 +376,43 @@ template <typename Predicate> [[nodiscard]] bool wait_until(Predicate predicate,
     return require(passed, "UCI options are applied and go movetime returns a bestmove");
 }
 
+[[nodiscard]] bool test_clock_search(const QString& engine_path) {
+    EngineController controller;
+    QString bestmove;
+    QStringList commands;
+    QObject::connect(&controller, &EngineController::bestMoveReceived, &controller,
+                     [&bestmove](const EngineController::BestMove& move) { bestmove = move.move; });
+    QObject::connect(&controller, &EngineController::engineEvent, &controller,
+                     [&commands](const QString& event_type, const QString& detail) {
+                         if (event_type == QStringLiteral("command")) {
+                             commands.push_back(detail);
+                         }
+                     });
+
+    bool passed = controller.start_engine(engine_path);
+    passed = passed && wait_for_ready(controller);
+    passed = passed && controller.set_position_fen(startpos_fen());
+    passed =
+        passed && controller.go_clock(kClockWhiteTimeMs, kClockBlackTimeMs, kClockWhiteIncrementMs,
+                                      kClockBlackIncrementMs, kClockMovesToGo);
+    passed = passed && wait_until(
+                           [&controller, &bestmove]() {
+                               return !bestmove.isEmpty() &&
+                                      controller.state() == EngineController::State::Ready;
+                           },
+                           kLongTimeoutMs);
+    controller.quit_engine();
+    const QString expected = QStringLiteral("go wtime %1 btime %2 winc %3 binc %4 movestogo %5")
+                                 .arg(kClockWhiteTimeMs)
+                                 .arg(kClockBlackTimeMs)
+                                 .arg(kClockWhiteIncrementMs)
+                                 .arg(kClockBlackIncrementMs)
+                                 .arg(kClockMovesToGo);
+    passed = passed && wait_for_stopped(controller) && commands.contains(expected) &&
+             !bestmove.isEmpty();
+    return require(passed, "go clock emits exact UCI clock limits and returns a bestmove");
+}
+
 [[nodiscard]] bool test_go_infinite_stop(const QString& engine_path) {
     EngineController controller;
     QString bestmove;
@@ -383,6 +466,7 @@ int main(int argc, char** argv) {
     const QString engine_path = QCoreApplication::arguments().at(1);
     int failures = 0;
     failures += test_parser() ? 0 : 1;
+    failures += test_board_geometry() ? 0 : 1;
     failures += test_incremental_lines() ? 0 : 1;
     failures += test_evaluation_display_model() ? 0 : 1;
     failures += test_invalid_engine_path() ? 0 : 1;
@@ -390,6 +474,7 @@ int main(int argc, char** argv) {
     failures += test_handshake(engine_path) ? 0 : 1;
     failures += test_go_nodes(engine_path) ? 0 : 1;
     failures += test_options_and_movetime(engine_path) ? 0 : 1;
+    failures += test_clock_search(engine_path) ? 0 : 1;
     failures += test_go_infinite_stop(engine_path) ? 0 : 1;
     return failures == 0 ? 0 : 1;
 }

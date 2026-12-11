@@ -8,6 +8,7 @@
 #include <QTimer>
 
 #include <cstdint>
+#include <optional>
 
 class EngineController final : public QObject {
     Q_OBJECT
@@ -91,6 +92,9 @@ class EngineController final : public QObject {
     [[nodiscard]] bool go_infinite();
     [[nodiscard]] bool go_nodes(quint64 nodes);
     [[nodiscard]] bool go_movetime(int movetime_ms);
+    [[nodiscard]] bool go_clock(qint64 white_time_ms, qint64 black_time_ms,
+                                qint64 white_increment_ms, qint64 black_increment_ms,
+                                std::optional<int> moves_to_go = std::nullopt);
     [[nodiscard]] bool is_running() const noexcept;
 
     [[nodiscard]] static SearchInfo parse_search_info_line(const QString& line);

@@ -33,6 +33,7 @@ Icon?
 # Project-local dependency and Python environments
 /.deps/
 /.venv/
+/requirements-restauracion.txt
 /venv/
 /env/
 
@@ -91,8 +92,10 @@ dist/
 *.pth
 *.ckpt
 
-
+# Keep local planning and validation notes out of the public tree.
 *.md
 !README.md
-
-!docs/compliance/*.md
+!/CONTRIBUTING.md
+!/THIRD_PARTY_NOTICES.md
+!/docs/runbook-gui.md
+!/docs/compliance/*.md

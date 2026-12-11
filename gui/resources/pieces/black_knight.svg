@@ -1,35 +1,10 @@
-<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <!-- Horse-head silhouette, profile facing left -->
-  <path fill="#1c2220" stroke="#d8cfb8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"
-        d="M 24 58
-           C 20 50 24 40 32 32
-           C 42 22 56 16 70 18
-           L 72 18
-           L 78 12
-           L 84 22
-           L 80 28
-           C 88 32 94 42 94 54
-           C 94 68 92 80 88 88
-           L 90 92
-           L 96 96
-           L 100 102
-           L 100 118
-           L 28 118
-           L 28 102
-           L 32 96
-           L 40 92
-           C 48 84 54 76 58 66
-           C 58 60 54 58 50 60
-           L 42 62
-           L 34 62
-           Z"/>
-  <!-- Eye -->
-  <circle cx="60" cy="38" r="2" fill="#d8cfb8"/>
-  <!-- Mouth carved line -->
-  <path fill="none" stroke="#d8cfb8" stroke-width="2" stroke-linecap="round"
-        d="M 28 56 L 36 56"/>
-  <!-- Mane ridges (3 short diagonal cuts on the back of the neck) -->
-  <path fill="none" stroke="#d8cfb8" stroke-width="2" stroke-linecap="round"
-        d="M 86 40 L 90 46 M 84 52 L 88 58 M 80 64 L 84 70"/>
+  <!-- Original LocalChessEngine artwork. Optical axis 64, shared baseline 116. -->
+  <g fill="#162421" stroke="#f4e9d3" stroke-width="3.25" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 98 C34 84 54 80 59 58 L46 62 Q38 74 27 68 L18 58 Q20 49 36 37 L46 24 L46 13 L62 21 L74 12 L74 23 C100 36 104 67 96 87 L99 98 Z"/>
+    <path fill="none" d="M73 33 C90 44 93 66 84 81 M58 59 L65 48 M26 63 L32 60"/>
+    <circle cx="49" cy="39" r="3.5" stroke="none" fill="#f4e9d3"/>
+    <path d="M22 112 Q22 104 32 98 H96 Q106 104 106 112 V116 H22Z"/>
+    <path fill="none" d="M30 108 H98"/>
+  </g>
 </svg>

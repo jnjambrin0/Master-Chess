@@ -10,6 +10,10 @@
 namespace gui {
 
 inline constexpr int evaluation_graph_score_limit_cp = 1000;
+inline constexpr double neutral_white_fraction = 0.5;
+
+// Presentation only: the UCI diagnostic state names remain untranslated.
+[[nodiscard]] QString engine_state_text(EngineController::State state);
 
 struct EvaluationDisplay {
     bool has_value{false};
@@ -18,7 +22,7 @@ struct EvaluationDisplay {
     int white_score_cp{0};
     int white_mate{0};
     int graph_score_cp{0};
-    double white_fraction{0.5};
+    double white_fraction{neutral_white_fraction};
     EngineController::ScoreBound bound{EngineController::ScoreBound::Exact};
     QString text;
 };

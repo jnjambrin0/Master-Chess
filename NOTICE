@@ -14,9 +14,13 @@ Qt Notice
 ---------
 
 The `localchessengine_gui` target dynamically links Qt 6 Core, Gui, Widgets,
-Svg, and SvgWidgets. The v0.1 distribution uses the LGPLv3 path for Qt dynamic
+and Svg. The v0.3 distribution uses the LGPLv3 path for Qt dynamic
 linking. Qt is also available under other license options from The Qt Company
 and the Qt Project.
+
+Qt Test and Linguist are build/test dependencies. Application English/Spanish
+translations and the refined SVG pieces are project-authored MIT materials.
+SvgWidgets is not linked by the GUI. libpng is a bundled Qt runtime dependency.
 
 Redistribution artifacts must include:
 

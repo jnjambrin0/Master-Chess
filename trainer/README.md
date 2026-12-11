@@ -4,9 +4,10 @@ This directory contains the Python/PyTorch trainer for the NNUE pipeline.
 
 ## Setup
 
-From the repository root:
+From the repository root, use Python 3.11 or newer. Create the virtual environment once.
 
 ```sh
+python3 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install -e trainer
 ```

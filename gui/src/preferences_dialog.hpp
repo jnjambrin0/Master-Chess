@@ -42,6 +42,8 @@ class PreferencesDialog final : public QDialog {
     QLineEdit* eval_file_edit_{nullptr};
     QComboBox* nnue_backend_combo_{nullptr};
     QSpinBox* engine_move_time_spin_{nullptr};
+    QComboBox* language_combo_{nullptr};
+    QComboBox* motion_combo_{nullptr};
 };
 
 #endif // GUI_PREFERENCES_DIALOG_HPP

@@ -6,22 +6,20 @@
 
 #include <eng/types.hpp>
 
+#include <QList>
+#include <QMap>
 #include <QWidget>
 
 class EvaluationGraphWidget;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
+class QAction;
 
 class EngineInfoPanel final : public QWidget {
     Q_OBJECT
 
   public:
-    struct Controls {
-        bool can_toggle_analysis{false};
-        bool analysis_paused{false};
-    };
-
     explicit EngineInfoPanel(QWidget* parent = nullptr);
     ~EngineInfoPanel() override = default;
     EngineInfoPanel(const EngineInfoPanel&) = delete;
@@ -29,16 +27,19 @@ class EngineInfoPanel final : public QWidget {
     EngineInfoPanel(EngineInfoPanel&&) = delete;
     EngineInfoPanel& operator=(EngineInfoPanel&&) = delete;
 
+    void set_analysis_action(QAction* action);
+    void clear_position();
     void clear_for_new_game();
     void begin_search(const QString& label);
     void set_engine_state(EngineController::State state);
-    void set_controls(Controls controls);
-    void record_search_info(const EngineController::SearchInfo& info, eng::Color side_to_move);
+    void append_samples(const QList<int>& samples);
+    void record_search_info(const EngineController::SearchInfo& info, eng::Color side_to_move,
+                            bool sample = true);
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     void append_engine_event(const QString& event_type, const QString& detail);
 
-  signals:
-    void analysisToggleRequested();
+  protected:
+    void changeEvent(QEvent* event) override;
 
   private:
     void reset_metrics();
@@ -56,6 +57,9 @@ class EngineInfoPanel final : public QWidget {
     [[nodiscard]] static QString format_event_line(const QString& event_type,
                                                    const QString& detail);
 
+    QPushButton* analysis_button_{nullptr};
+    QPushButton* log_button_{nullptr};
+    QMap<int, QString> variations_;
     QLabel* state_value_{nullptr};
     QLabel* depth_value_{nullptr};
     QLabel* nodes_value_{nullptr};
@@ -64,7 +68,8 @@ class EngineInfoPanel final : public QWidget {
     QLabel* pv_value_{nullptr};
     EvaluationGraphWidget* graph_{nullptr};
     QPlainTextEdit* log_{nullptr};
-    QPushButton* analysis_toggle_button_{nullptr};
+    QList<QLabel*> headings_;
+    EngineController::State engine_state_{EngineController::State::Stopped};
 };
 
 #endif // GUI_ENGINE_INFO_PANEL_HPP

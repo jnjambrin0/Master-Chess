@@ -359,7 +359,11 @@ class Parser final {
             }
             saw_anything = true;
 
+            if (token.ends_with('!') || token.ends_with('?')) {
+                skipped_annotations_ = true;
+            }
             if (token.starts_with('$')) {
+                skipped_annotations_ = true;
                 if (token.size() == 1U || !std::ranges::all_of(token.substr(1), is_ascii_digit)) {
                     return std::unexpected{make_error(ErrorCode::UnsupportedToken,
                                                       "Malformed PGN NAG token.", token_offset)};
@@ -420,6 +424,9 @@ class Parser final {
         if (game.initial_position.to_fen() != eng::Position::startpos().to_fen()) {
             upsert_header(game.headers, "SetUp", "1");
             upsert_header(game.headers, "FEN", game.initial_position.to_fen());
+        }
+        if (skipped_annotations_) {
+            warnings_.push_back(Warning{.message = "Skipped PGN annotations."});
         }
         game.warnings = std::move(warnings_);
         return game;
@@ -530,6 +537,7 @@ class Parser final {
     }
 
     [[nodiscard]] std::expected<void, Error> skip_brace_comment() {
+        skipped_annotations_ = true;
         const auto comment_offset = offset_;
         ++offset_;
         while (offset_ < text_.size() && text_[offset_] != '}') {
@@ -545,6 +553,7 @@ class Parser final {
     }
 
     void skip_semicolon_comment() noexcept {
+        skipped_annotations_ = true;
         while (offset_ < text_.size() && text_[offset_] != '\n') {
             ++offset_;
         }
@@ -553,7 +562,9 @@ class Parser final {
     [[nodiscard]] std::expected<void, Error> skip_variation() {
         const auto variation_offset = offset_;
         int depth = 0;
-        warnings_.push_back(Warning{.message = "Skipped PGN variation."});
+        if (warnings_.empty()) {
+            warnings_.push_back(Warning{.message = "Skipped PGN variation."});
+        }
         while (offset_ < text_.size()) {
             const auto symbol = text_[offset_];
             if (symbol == '{') {
@@ -596,6 +607,7 @@ class Parser final {
     eng::Position initial_position_{eng::Position::startpos()};
     std::vector<eng::Move> moves_;
     std::string result_{"*"};
+    bool skipped_annotations_{false};
     std::vector<Warning> warnings_;
 };
 

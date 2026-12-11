@@ -38,6 +38,7 @@ PYTHONPATH=trainer/src "$python_bin" -m unittest discover -s trainer/tests
   --log build/trainer/validate-quality-nnue-export.jsonl
 "$python_bin" tools/run_match_parser_test.py
 "$python_bin" tools/run_validation_gate_test.py
+"$python_bin" tools/package_macos_release_test.py
 cmake --list-presets all
 
 cmake --preset debug

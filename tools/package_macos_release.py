@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,7 +25,7 @@ def project_version() -> str:
         r"project\s*\(\s*LocalChessEngine\s+VERSION\s+([0-9][^\s)]*)",
         (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8"),
     )
-    return match.group(1) if match else "0.2.0"
+    return match.group(1) if match else "0.3.0"
 
 
 VERSION = project_version()
@@ -56,6 +57,7 @@ def run_command(
     *,
     required: bool = True,
     cwd: Path = REPO_ROOT,
+    capture_stdout: bool = False,
 ) -> dict[str, Any]:
     start = time.monotonic()
     completed = subprocess.run(
@@ -63,10 +65,10 @@ def run_command(
         cwd=cwd,
         check=False,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE if capture_stdout else subprocess.STDOUT,
         text=True,
     )
-    return {
+    record = {
         "event": "release.command",
         "name": name,
         "command": command,
@@ -75,8 +77,11 @@ def run_command(
         "returncode": completed.returncode,
         "pass": completed.returncode == 0,
         "elapsed_ms": round((time.monotonic() - start) * 1000),
-        "output_tail": completed.stdout[-20000:],
+        "output_tail": (completed.stdout + (completed.stderr or ""))[-20000:],
     }
+    if capture_stdout:
+        record["stdout"] = completed.stdout
+    return record
 
 
 def discover_developer_id() -> str | None:
@@ -255,17 +260,19 @@ def notarize(dmg: Path, profile: str, out_dir: Path) -> list[dict[str, Any]]:
 
 
 def mount_dmg(dmg: Path) -> tuple[Path | None, dict[str, Any]]:
-    plist_path = Path("/tmp") / f"localchessengine-{int(time.time())}-attach.plist"
     record = run_command(
         "mount dmg",
         ["hdiutil", "attach", str(dmg), "-nobrowse", "-readonly", "-plist"],
+        capture_stdout=True,
     )
+    raw_plist = record.pop("stdout", "")
     if not record["pass"]:
         return None, record
-    plist_path.write_text(record["output_tail"], encoding="utf-8")
     try:
-        plist = plistlib.loads(record["output_tail"].encode("utf-8"))
-    except Exception:
+        plist = plistlib.loads(raw_plist.encode("utf-8"))
+    except (ValueError, plistlib.InvalidFileException) as error:
+        record["pass"] = False
+        record["message"] = f"Cannot parse DMG mount metadata: {error}"
         return None, record
     mount_point = None
     for entity in plist.get("system-entities", []):
@@ -273,21 +280,38 @@ def mount_dmg(dmg: Path) -> tuple[Path | None, dict[str, Any]]:
         if value:
             mount_point = Path(value)
             break
+    if mount_point is None:
+        record["pass"] = False
+        record["message"] = "DMG attach did not report a mounted volume; bundle checks cannot run"
+    else:
+        record["mount_point"] = str(mount_point)
     return mount_point, record
 
 
-def verify_release(app: Path, dmg: Path, *, run_gui_smoke: bool) -> list[dict[str, Any]]:
+def run_gui_smoke_check(label: str, app: Path) -> dict[str, Any]:
+    # Bundle verification must not read or rewrite the user's normal preferences.
+    with tempfile.TemporaryDirectory(prefix="lce-package-settings-") as settings_dir:
+        return run_command(
+            label,
+            [str(app / "Contents" / "MacOS" / "localchessengine_gui"),
+             "--smoke-exit", "--smoke-settings-dir", settings_dir],
+        )
+
+
+def verify_release(app: Path, dmg: Path, *, run_gui_smoke: bool, unsigned: bool = False) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     records.append(
         run_command(
             "codesign verify app",
             ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)],
+            required=not unsigned,
         )
     )
     records.append(
         run_command(
             "spctl assess app",
             ["spctl", "--assess", "--type", "execute", "--verbose", str(app)],
+            required=not unsigned,
         )
     )
     records.append(
@@ -297,36 +321,29 @@ def verify_release(app: Path, dmg: Path, *, run_gui_smoke: bool) -> list[dict[st
         )
     )
     if run_gui_smoke:
-        records.append(
-            run_command(
-                "gui smoke",
-                [str(app / "Contents" / "MacOS" / "localchessengine_gui"), "--smoke-exit"],
-            )
-        )
+        records.append(run_gui_smoke_check("gui smoke", app))
     mount_point, mount_record = mount_dmg(dmg)
     records.append(mount_record)
     if mount_point is not None:
         mounted_app = mount_point / "LocalChessEngine.app"
-        records.append(
-            run_command(
-                "mounted engine bench",
-                [str(mounted_app / "Contents" / "MacOS" / "localchessengine"), "bench"],
-            )
-        )
-        if run_gui_smoke:
+        try:
             records.append(
                 run_command(
-                    "mounted gui smoke",
-                    [str(mounted_app / "Contents" / "MacOS" / "localchessengine_gui"), "--smoke-exit"],
+                    "mounted engine bench",
+                    [str(mounted_app / "Contents" / "MacOS" / "localchessengine"), "bench"],
                 )
             )
-        records.append(run_command("detach dmg", ["hdiutil", "detach", str(mount_point)]))
+            if run_gui_smoke:
+                records.append(run_gui_smoke_check("mounted gui smoke", mounted_app))
+        finally:
+            records.append(run_command("detach dmg", ["hdiutil", "detach", str(mount_point)]))
     return records
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--identity", default=None)
+    parser.add_argument("--unsigned", action="store_true", help="Local review package: no identity discovery, signing, or notarization.")
     parser.add_argument("--notary-profile", default=DEFAULT_NOTARY_PROFILE)
     parser.add_argument("--skip-notarize", action="store_true")
     parser.add_argument("--skip-build", action="store_true")
@@ -336,6 +353,8 @@ def main() -> int:
     parser.add_argument("--compliance-dir", type=Path, default=DEFAULT_COMPLIANCE_DIR)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args()
+    if args.unsigned and args.identity:
+        parser.error("--unsigned cannot be combined with --identity")
 
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -349,11 +368,13 @@ def main() -> int:
             )
         )
     records.append(
-        run_command("build compliance package", ["python3", "tools/build_compliance_package.py", "--check"])
+        run_command("build compliance package", [sys.executable, "tools/build_compliance_package.py", "--check", "--out-dir", str(args.compliance_dir), "--app", str(args.app), "--engine", str(args.engine)])
     )
 
-    identity = args.identity or discover_developer_id()
-    if not identity:
+    identity = None if args.unsigned else args.identity or discover_developer_id()
+    if args.unsigned:
+        records.append({"event": "release.identity", "pass": True, "skipped": True, "message": "Unsigned local review package"})
+    elif not identity:
         records.append(
             {
                 "event": "release.identity",
@@ -381,13 +402,13 @@ def main() -> int:
     if identity and dmg.exists():
         records.append(sign_path(dmg, identity))
 
-    if args.skip_notarize:
+    if args.skip_notarize or args.unsigned:
         records.append({"event": "release.notarization", "pass": True, "skipped": True})
     elif dmg.exists():
         records.extend(notarize(dmg, args.notary_profile, out_dir))
 
     if dmg.exists() and package_app.exists():
-        records.extend(verify_release(package_app, dmg, run_gui_smoke=not args.skip_gui_smoke))
+        records.extend(verify_release(package_app, dmg, run_gui_smoke=not args.skip_gui_smoke, unsigned=args.unsigned))
 
     report = {
         "event": "release.package",
@@ -396,9 +417,10 @@ def main() -> int:
         "dmg": relpath(dmg),
         "notary_profile": args.notary_profile,
         "skip_notarize": args.skip_notarize,
+        "unsigned": args.unsigned,
         "records": records,
     }
-    report["pass"] = all(bool(record.get("pass", True)) for record in records)
+    report["pass"] = all(bool(record.get("pass", True)) for record in records if record.get("required", True))
     report_path = out_dir / "task-047-package-report.json"
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps({"pass": report["pass"], "report": relpath(report_path), "dmg": relpath(dmg)}, indent=2))

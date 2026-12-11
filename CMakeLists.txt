@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(LocalChessEngine VERSION 0.2.0 LANGUAGES CXX)
+project(LocalChessEngine VERSION 0.3.0 LANGUAGES CXX)
 
 include(CTest)
 
@@ -194,8 +194,14 @@ set(LOCALCHESSENGINE_FORMAT_SOURCES
     "${CMAKE_SOURCE_DIR}/gui/src/app_icon.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/app_settings.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/app_settings.hpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/board_accessibility.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/board_accessibility.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/board_widget.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/board_widget.hpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/board_viewport.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/board_viewport.hpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/board_geometry.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/board_geometry.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/engine_controller.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/engine_controller.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/engine_info_panel.cpp"
@@ -206,20 +212,34 @@ set(LOCALCHESSENGINE_FORMAT_SOURCES
     "${CMAKE_SOURCE_DIR}/gui/src/evaluation_display.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/game_sidebar.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/game_sidebar.hpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/game_session.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/game_session.hpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/game_session_controller.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/game_session_controller.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/game_state.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/game_state.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/main.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/main_window.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/main_window_actions.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/main_window_documents.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/main_window.hpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/move_list_model.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/move_list_model.hpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/new_game_dialog.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/new_game_dialog.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/pgn.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/pgn.hpp"
     "${CMAKE_SOURCE_DIR}/gui/src/preferences_dialog.cpp"
     "${CMAKE_SOURCE_DIR}/gui/src/preferences_dialog.hpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/translation_manager.cpp"
+    "${CMAKE_SOURCE_DIR}/gui/src/translation_manager.hpp"
     "${CMAKE_SOURCE_DIR}/tests/bitboard_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/bench_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/eval_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/engine_controller_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/gui_game_state_test.cpp"
+    "${CMAKE_SOURCE_DIR}/tests/gui_session_test.cpp"
+    "${CMAKE_SOURCE_DIR}/tests/gui_widget_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/make_unmake_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/movegen_test.cpp"
     "${CMAKE_SOURCE_DIR}/tests/movepick_test.cpp"
@@ -282,6 +302,13 @@ if(APPLE)
             "--extra-arg=-isysroot"
             "--extra-arg=${LOCALCHESSENGINE_APPLE_SDK_PATH}"
         )
+        # Recent Xcode SDKs ship libc++ headers in the SDK, not the toolchain.
+        # Homebrew clang-tidy needs that include path explicitly.
+        if(EXISTS "${LOCALCHESSENGINE_APPLE_SDK_PATH}/usr/include/c++/v1")
+            list(APPEND LOCALCHESSENGINE_TIDY_EXTRA_ARGS
+                "--extra-arg=-isystem${LOCALCHESSENGINE_APPLE_SDK_PATH}/usr/include/c++/v1"
+            )
+        endif()
     endif()
 endif()
 
@@ -331,7 +358,7 @@ add_custom_target(lint
 )
 
 add_subdirectory(engine)
-if(LOCALCHESSENGINE_BUILD_GUI)
+if(LOCALCHESSENGINE_BUILD_GUI OR BUILD_TESTING)
     add_subdirectory(gui)
 endif()
 if(LOCALCHESSENGINE_BUILD_FUZZERS)
@@ -404,4 +431,9 @@ localchessengine_apply_pgo_flags(localchessengine_nnue_bench)
 
 if(BUILD_TESTING)
     add_subdirectory(tests)
+endif()
+
+# Qt Test's source includes its generated moc; produce it before static analysis.
+if(TARGET localchessengine_gui_widget_tests)
+    add_dependencies(tidy-check localchessengine_gui_widget_tests)
 endif()

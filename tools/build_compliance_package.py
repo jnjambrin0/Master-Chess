@@ -50,6 +50,8 @@ EXPECTED_NOTICE_TOKENS = (
 SOURCE_ARCHIVE_PATTERNS: dict[str, tuple[str, ...]] = {
     "qtbase": ("qtbase-everywhere-src-*.tar.*",),
     "qtsvg": ("qtsvg-everywhere-src-*.tar.*",),
+    "qttools": ("qttools-everywhere-src-*.tar.*",),
+    "libpng": ("pnggroup-libpng-v*.tar.*",),
     "double-conversion": ("google-double-conversion-v*.tar.*",),
     "pcre2": ("PCRE2Project-pcre2-pcre2-*.tar.*",),
     "libb2": ("BLAKE2-libb2-*.tar.*",),
@@ -60,6 +62,8 @@ SOURCE_ARCHIVE_PATTERNS: dict[str, tuple[str, ...]] = {
 VCPKG_LICENSE_PORTS = (
     "qtbase",
     "qtsvg",
+    "qttools",
+    "libpng",
     "double-conversion",
     "pcre2",
     "libb2",
@@ -114,7 +118,7 @@ def project_version() -> str:
         r"project\s*\(\s*LocalChessEngine\s+VERSION\s+([0-9][^\s)]*)",
         (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8"),
     )
-    return match.group(1) if match else "0.2.0"
+    return match.group(1) if match else "0.3.0"
 
 
 def resolve_vcpkg_installed(explicit: Path | None) -> Path:
@@ -182,6 +186,8 @@ def classify_bundle_library(path: Path) -> str | None:
         return "libb2"
     if "md4c" in name:
         return "md4c"
+    if "libpng" in name:
+        return "libpng"
     if re.match(r"libz(\.|-)", name):
         return "zlib"
     return None

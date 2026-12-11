@@ -2,6 +2,7 @@
 
 #include "eng/movegen.hpp"
 #include "eng/rules.hpp"
+#include <eng/bitboard.hpp>
 
 #include <algorithm>
 
@@ -13,6 +14,50 @@ constexpr std::array<eng::PieceType, 4> kPromotionPreference{
     eng::PieceType::Bishop,
     eng::PieceType::Knight,
 };
+
+[[nodiscard]] bool bishops_cover_both_colors(const eng::Position& position) noexcept {
+    auto bishops = position.pieces(eng::Color::White, eng::PieceType::Bishop) |
+                   position.pieces(eng::Color::Black, eng::PieceType::Bishop);
+    bool light = false;
+    bool dark = false;
+    while (bishops != eng::empty_bitboard) {
+        const auto square = eng::pop_lsb(bishops);
+        const bool even = (square.file().index() + square.rank().index()) % 2 == 0;
+        light = light || even;
+        dark = dark || !even;
+    }
+    return light && dark;
+}
+
+// FIDE 5.1.2/6.9: flag fall/resignation is a draw if the opponent cannot mate.
+// These are material proofs, not an exhaustive solver for locked/dead positions.
+[[nodiscard]] bool has_possible_mating_material(const eng::Position& position,
+                                                eng::Color color) noexcept {
+    for (const auto type : {eng::PieceType::Pawn, eng::PieceType::Rook, eng::PieceType::Queen}) {
+        if (position.pieces(color, type) != eng::empty_bitboard) {
+            return true;
+        }
+    }
+    const auto opponent = eng::opposite(color);
+    const auto knights = eng::popcount(position.pieces(color, eng::PieceType::Knight));
+    const auto bishops = eng::popcount(position.pieces(color, eng::PieceType::Bishop));
+    if (knights > 0) {
+        if (knights + bishops > 1) {
+            return true;
+        }
+        constexpr std::array kSupportingPieces{eng::PieceType::Pawn, eng::PieceType::Knight,
+                                               eng::PieceType::Bishop, eng::PieceType::Rook};
+        return std::ranges::any_of(kSupportingPieces, [&](eng::PieceType type) {
+            return position.pieces(opponent, type) != eng::empty_bitboard;
+        });
+    }
+    if (bishops == 0) {
+        return false;
+    }
+    return bishops_cover_both_colors(position) ||
+           position.pieces(opponent, eng::PieceType::Pawn) != eng::empty_bitboard ||
+           position.pieces(opponent, eng::PieceType::Knight) != eng::empty_bitboard;
+}
 
 [[nodiscard]] bool contains_square(std::span<const eng::Square> squares,
                                    eng::Square square) noexcept {
@@ -43,6 +88,16 @@ constexpr std::array<eng::PieceType, 4> kPromotionPreference{
     return static_cast<int>(found - kPromotionPreference.begin());
 }
 
+void upsert_header(std::vector<gui::pgn::Header>& headers, std::string name, std::string value) {
+    const auto found = std::ranges::find_if(
+        headers, [&name](const gui::pgn::Header& header) { return header.name == name; });
+    if (found != headers.end()) {
+        found->value = std::move(value);
+        return;
+    }
+    headers.push_back(gui::pgn::Header{.name = std::move(name), .value = std::move(value)});
+}
+
 } // namespace
 
 GuiGameState::GuiGameState() { new_game(); }
@@ -51,9 +106,11 @@ void GuiGameState::new_game() {
     initial_position_ = eng::Position::startpos();
     position_ = initial_position_;
     moves_.clear();
+    notation_.clear();
     previous_keys_.clear();
     pgn_headers_ = gui::pgn::default_headers("*");
     pgn_result_ = "*";
+    termination_.clear();
     current_ply_ = 0;
     last_move_.reset();
     clear_selection();
@@ -65,9 +122,11 @@ void GuiGameState::set_position(const eng::Position& position,
     initial_position_ = position;
     position_ = position;
     moves_.clear();
+    notation_.clear();
     previous_keys_.assign(previous_keys.begin(), previous_keys.end());
     pgn_headers_ = gui::pgn::default_headers("*");
     pgn_result_ = "*";
+    termination_.clear();
     current_ply_ = 0;
     last_move_.reset();
     clear_selection();
@@ -156,7 +215,17 @@ bool GuiGameState::go_to_ply(std::size_t ply) {
 
 bool GuiGameState::load_pgn_game(const gui::pgn::Game& game) {
     eng::Position replay = game.initial_position;
+    std::vector<std::string> notation;
+    notation.reserve(game.moves.size());
+    std::vector<eng::ZobristKey> keys;
+    keys.reserve(game.moves.size());
     for (const auto move : game.moves) {
+        auto san = gui::pgn::san_for_move(replay, move);
+        if (!san) {
+            return false;
+        }
+        notation.push_back(std::move(*san));
+        keys.push_back(replay.zobrist_key());
         eng::StateInfo state;
         if (!replay.make_move(move, state)) {
             return false;
@@ -164,16 +233,18 @@ bool GuiGameState::load_pgn_game(const gui::pgn::Game& game) {
     }
 
     initial_position_ = game.initial_position;
-    position_ = initial_position_;
+    position_ = replay;
     moves_ = game.moves;
-    previous_keys_.clear();
+    notation_ = std::move(notation);
+    previous_keys_ = std::move(keys);
     pgn_headers_ = game.headers.empty() ? gui::pgn::default_headers(game.result) : game.headers;
     pgn_result_ = game.result.empty() ? "*" : game.result;
-    current_ply_ = 0;
-    last_move_.reset();
+    termination_ = std::string{gui::pgn::header_value(game.headers, "Termination")};
+    current_ply_ = moves_.size();
+    last_move_ = moves_.empty() ? std::nullopt : std::optional{moves_.back()};
     clear_selection();
     status_ = classify_status();
-    return go_to_ply(moves_.size());
+    return true;
 }
 
 gui::pgn::Game GuiGameState::to_pgn_game() const {
@@ -181,6 +252,9 @@ gui::pgn::Game GuiGameState::to_pgn_game() const {
     game.headers = pgn_headers_.empty() ? gui::pgn::default_headers(pgn_result_) : pgn_headers_;
     game.initial_position = initial_position_;
     game.moves = moves_;
+    if (!termination_.empty()) {
+        upsert_header(game.headers, "Termination", termination_);
+    }
 
     eng::Position replay = initial_position_;
     std::vector<eng::ZobristKey> replay_keys;
@@ -206,6 +280,42 @@ gui::pgn::Game GuiGameState::to_pgn_game() const {
     }
     game.result = final_result;
     return game;
+}
+
+void GuiGameState::set_pgn_header(std::string name, std::string value) {
+    upsert_header(pgn_headers_, std::move(name), std::move(value));
+}
+
+bool GuiGameState::declare_timeout(eng::Color losing_color) {
+    if (!is_at_latest_ply() || status_.terminal || !eng::is_valid_color(losing_color)) {
+        return false;
+    }
+    const auto opponent = eng::opposite(losing_color);
+    status_ = GameStatus{
+        .kind = StatusKind::Timeout,
+        .side_to_move = position_.side_to_move(),
+        .winner = has_possible_mating_material(position_, opponent) ? opponent : eng::Color::None,
+        .terminal = true};
+    pgn_result_ = result_for_status(status_);
+    termination_ = "time forfeit";
+    clear_selection();
+    return true;
+}
+
+bool GuiGameState::resign(eng::Color resigning_color) {
+    if (!is_at_latest_ply() || status_.terminal || !eng::is_valid_color(resigning_color)) {
+        return false;
+    }
+    const auto opponent = eng::opposite(resigning_color);
+    status_ = GameStatus{
+        .kind = StatusKind::Resignation,
+        .side_to_move = position_.side_to_move(),
+        .winner = has_possible_mating_material(position_, opponent) ? opponent : eng::Color::None,
+        .terminal = true};
+    pgn_result_ = result_for_status(status_);
+    termination_ = "resignation";
+    clear_selection();
+    return true;
 }
 
 GuiGameState::MoveAttempt GuiGameState::try_move(eng::Square from_square, eng::Square to_square,
@@ -246,6 +356,25 @@ GuiGameState::MoveAttempt GuiGameState::try_move(eng::Square from_square, eng::S
 }
 
 GuiGameState::GameStatus GuiGameState::classify_status() const {
+    if (is_at_latest_ply() && pgn_result_ != "*" && !pgn_result_.empty()) {
+        auto declared = classify_status_for(position_, previous_keys_);
+        if (!declared.terminal) {
+            declared.kind = StatusKind::Adjudicated;
+            if (termination_ == "time forfeit") {
+                declared.kind = StatusKind::Timeout;
+            } else if (termination_ == "resignation") {
+                declared.kind = StatusKind::Resignation;
+            }
+            declared.terminal = true;
+            declared.winner = eng::Color::None;
+            if (pgn_result_ == "1-0") {
+                declared.winner = eng::Color::White;
+            } else if (pgn_result_ == "0-1") {
+                declared.winner = eng::Color::Black;
+            }
+        }
+        return declared;
+    }
     return classify_status_for(position_, previous_keys_);
 }
 
@@ -295,6 +424,13 @@ std::string GuiGameState::result_for_status(const GameStatus& status) {
     case StatusKind::DrawRepetition:
     case StatusKind::DrawInsufficientMaterial:
         return "1/2-1/2";
+    case StatusKind::Timeout:
+    case StatusKind::Resignation:
+    case StatusKind::Adjudicated:
+        if (status.winner == eng::Color::White) {
+            return "1-0";
+        }
+        return status.winner == eng::Color::Black ? "0-1" : "1/2-1/2";
     case StatusKind::Playing:
     case StatusKind::Check:
         break;
@@ -335,16 +471,21 @@ GuiGameState::MoveAttempt GuiGameState::promotion_required(std::span<const eng::
 GuiGameState::MoveAttempt GuiGameState::apply_move(eng::Move move) {
     eng::StateInfo state;
     const auto previous_key = position_.zobrist_key();
-    if (!position_.make_move(move, state)) {
+    auto san = gui::pgn::san_for_move(position_, move);
+    if (!san || !position_.make_move(move, state)) {
         return {};
     }
 
     previous_keys_.push_back(previous_key);
     moves_.push_back(move);
+    notation_.push_back(std::move(*san));
     current_ply_ = moves_.size();
     last_move_ = move;
     clear_selection();
     status_ = classify_status();
     pgn_result_ = result_for_status(status_);
+    if (status_.terminal) {
+        termination_ = "normal";
+    }
     return MoveAttempt{.kind = MoveAttemptKind::Applied, .move = move};
 }

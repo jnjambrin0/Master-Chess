@@ -1,5 +1,7 @@
 #include "engine_info_panel.hpp"
 
+#include <QAction>
+#include <QEvent>
 #include <QFont>
 #include <QGridLayout>
 #include <QLabel>
@@ -9,6 +11,7 @@
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QStyle>
 #include <QTime>
 #include <QVBoxLayout>
 #include <QVector>
@@ -17,25 +20,22 @@
 
 namespace {
 
-constexpr int kGraphMinHeight = 120;
-constexpr int kGraphPreferredHeight = 140;
+constexpr int kGraphMinHeight = 96;
+constexpr int kGraphPreferredHeight = 126;
 constexpr int kGraphPadding = 10;
 constexpr qsizetype kGraphMaxPoints = 160;
 constexpr int kGraphPointRadius = 3;
 constexpr int kGraphLineWidth = 2;
-constexpr int kGraphAccentRed = 38;
-constexpr int kGraphAccentGreen = 114;
-constexpr int kGraphAccentBlue = 182;
 constexpr int kLogMaxBlocks = 220;
 constexpr int kMetricValueMinWidth = 72;
-constexpr int kCompactPanelWidth = 280;
+constexpr int kCompactPanelWidth = 200;
 constexpr qsizetype kMaxLogDetailLength = 220;
 constexpr int kPanelLeftMargin = 12;
 constexpr int kPanelSpacing = 10;
 constexpr int kMetricHorizontalSpacing = 10;
 constexpr int kMetricVerticalSpacing = 5;
 constexpr int kPvMinHeight = 48;
-constexpr int kLogMinHeight = 140;
+constexpr int kLogMinHeight = 104;
 
 [[nodiscard]] QLabel* metric_label(const QString& text, QWidget* parent) {
     auto* label = new QLabel(text, parent); // NOLINT(cppcoreguidelines-owning-memory)
@@ -46,7 +46,9 @@ constexpr int kLogMinHeight = 140;
 [[nodiscard]] QLabel* metric_value(QWidget* parent) {
     auto* label =
         new QLabel(QStringLiteral("-"), parent); // NOLINT(cppcoreguidelines-owning-memory)
+    label->setTextFormat(Qt::PlainText);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     label->setMinimumWidth(kMetricValueMinWidth);
     return label;
 }
@@ -61,17 +63,15 @@ constexpr int kLogMinHeight = 140;
     return detail.trimmed();
 }
 
-[[nodiscard]] QColor graph_accent_color() {
-    return QColor{kGraphAccentRed, kGraphAccentGreen, kGraphAccentBlue};
-}
-
 } // namespace
 
 class EvaluationGraphWidget final : public QWidget {
   public:
     explicit EvaluationGraphWidget(QWidget* parent = nullptr) : QWidget(parent) {
         setMinimumHeight(kGraphMinHeight);
-        setAccessibleName(QStringLiteral("Evaluation graph"));
+        setObjectName(QStringLiteral("evaluationGraph"));
+        setAccessibleName(EngineInfoPanel::tr("Evaluation graph"));
+        setAccessibleDescription(EngineInfoPanel::tr("No evaluation samples"));
     }
     ~EvaluationGraphWidget() override = default;
     EvaluationGraphWidget(const EvaluationGraphWidget&) = delete;
@@ -85,14 +85,23 @@ class EvaluationGraphWidget final : public QWidget {
 
     void clear_points() {
         scores_.clear();
+        scale_cp_ = 100;
+        setAccessibleDescription(EngineInfoPanel::tr("No evaluation samples"));
         update();
     }
 
     void append_score(int score_cp) {
+        setAccessibleDescription(
+            EngineInfoPanel::tr("Latest evaluation: %1 pawns, from White's perspective")
+                .arg(gui::format_evaluation_cp(score_cp)));
         scores_.push_back(std::clamp(score_cp, -gui::evaluation_graph_score_limit_cp,
                                      gui::evaluation_graph_score_limit_cp));
         if (scores_.size() > kGraphMaxPoints) {
             scores_.remove(0, scores_.size() - kGraphMaxPoints);
+        }
+        scale_cp_ = 100;
+        for (const int score : scores_) {
+            scale_cp_ = std::max(scale_cp_, std::abs(score));
         }
         update();
     }
@@ -103,25 +112,30 @@ class EvaluationGraphWidget final : public QWidget {
         QPainter painter{this};
         painter.setRenderHint(QPainter::Antialiasing, true);
 
-        const QRect plot =
-            rect().adjusted(kGraphPadding, kGraphPadding, -kGraphPadding, -kGraphPadding);
         painter.fillRect(rect(), palette().base());
-        painter.setPen(QPen{palette().mid().color(), 1});
-        painter.drawRect(plot.adjusted(0, 0, -1, -1));
-
+        painter.setPen(palette().text().color());
+        if (scores_.empty()) {
+            painter.drawText(rect(), Qt::AlignCenter, EngineInfoPanel::tr("No evaluation yet"));
+            return;
+        }
+        const QString upper = gui::format_evaluation_cp(scale_cp_);
+        const int axis_width = fontMetrics().horizontalAdvance(upper) + kGraphPadding;
+        const QRect plot =
+            rect().adjusted(axis_width, kGraphPadding, -kGraphPadding, -kGraphPadding);
         const int zero_y = plot.center().y();
+        const auto axis_label = [&](int y, const QString& text) {
+            const QRect label{0, y - kGraphPadding, axis_width - 5, 2 * kGraphPadding};
+            painter.drawText(label, Qt::AlignVCenter | Qt::AlignRight, text);
+        };
+        axis_label(plot.top(), upper);
+        axis_label(zero_y, QStringLiteral("0"));
+        axis_label(plot.bottom(), gui::format_evaluation_cp(-scale_cp_));
         painter.setPen(QPen{palette().mid().color(), 1, Qt::DashLine});
         painter.drawLine(plot.left(), zero_y, plot.right(), zero_y);
 
-        if (scores_.empty()) {
-            painter.setPen(palette().placeholderText().color());
-            painter.drawText(plot, Qt::AlignCenter, QStringLiteral("No eval"));
-            return;
-        }
-
         if (scores_.size() == 1) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QBrush{graph_accent_color()});
+            painter.setBrush(palette().text());
             painter.drawEllipse(point_for_index(0, plot), kGraphPointRadius, kGraphPointRadius);
             return;
         }
@@ -131,8 +145,20 @@ class EvaluationGraphWidget final : public QWidget {
         for (qsizetype index = 1; index < scores_.size(); ++index) {
             path.lineTo(point_for_index(index, plot));
         }
-        painter.setPen(QPen{graph_accent_color(), kGraphLineWidth});
+        // The system accent can be too dim against Base in dark appearance.
+        // Text is the native high-contrast foreground role for this surface.
+        painter.setPen(QPen{palette().text().color(), kGraphLineWidth});
+        auto fill = path;
+        fill.lineTo(plot.right(), zero_y);
+        fill.lineTo(plot.left(), zero_y);
+        fill.closeSubpath();
+        auto accent = palette().accent().color();
+        accent.setAlpha(66);
+        painter.fillPath(fill, accent);
         painter.drawPath(path);
+        painter.setBrush(palette().text());
+        painter.drawEllipse(point_for_index(scores_.size() - 1, plot), kGraphPointRadius,
+                            kGraphPointRadius);
     }
 
   private:
@@ -141,31 +167,35 @@ class EvaluationGraphWidget final : public QWidget {
                                                  : static_cast<double>(index) /
                                                        (static_cast<double>(scores_.size()) - 1.0);
         const auto y_ratio =
-            (static_cast<double>(scores_.at(index)) + gui::evaluation_graph_score_limit_cp) /
-            (2.0 * gui::evaluation_graph_score_limit_cp);
+            (static_cast<double>(scores_.at(index)) + scale_cp_) / (2.0 * scale_cp_);
         const double point_x = plot.left() + (x_ratio * plot.width());
         const double point_y = plot.bottom() - (y_ratio * plot.height());
         return QPointF{point_x, point_y};
     }
 
+    int scale_cp_{100};
     QVector<int> scores_;
 };
 
 // NOLINTBEGIN(cppcoreguidelines-owning-memory, cppcoreguidelines-prefer-member-initializer)
 EngineInfoPanel::EngineInfoPanel(QWidget* parent) : QWidget(parent) {
     setObjectName(QStringLiteral("engineInfoPanel"));
-    setAccessibleName(QStringLiteral("Engine analysis panel"));
+    setAccessibleName(tr("Engine analysis panel"));
     setMinimumWidth(kCompactPanelWidth);
 
     auto* root = new QVBoxLayout(this); // NOLINT(cppcoreguidelines-owning-memory)
-    root->setContentsMargins(kPanelLeftMargin, 0, 0, 0);
+    root->setContentsMargins(kPanelLeftMargin, kPanelLeftMargin, kPanelLeftMargin,
+                             kPanelLeftMargin);
     root->setSpacing(kPanelSpacing);
 
     auto* title =
-        new QLabel(QStringLiteral("Engine"), this); // NOLINT(cppcoreguidelines-owning-memory)
+        new QLabel(tr("Evaluation · White"), this); // NOLINT(cppcoreguidelines-owning-memory)
+    headings_.append(title);
     QFont title_font = title->font();
     title_font.setBold(true);
     title->setFont(title_font);
+    analysis_button_ = new QPushButton(this);
+    root->addWidget(analysis_button_);
     root->addWidget(title);
 
     auto* grid = new QGridLayout(); // NOLINT(cppcoreguidelines-owning-memory)
@@ -180,92 +210,137 @@ EngineInfoPanel::EngineInfoPanel(QWidget* parent) : QWidget(parent) {
     hashfull_value_ = metric_value(this);
 
     int row = 0;
-    grid->addWidget(metric_label(QStringLiteral("State"), this), row, 0);
+    headings_.append(metric_label(tr("State"), this));
+    grid->addWidget(headings_.last(), row, 0);
     grid->addWidget(state_value_, row++, 1);
-    grid->addWidget(metric_label(QStringLiteral("Depth"), this), row, 0);
+    headings_.append(metric_label(tr("Depth"), this));
+    grid->addWidget(headings_.last(), row, 0);
     grid->addWidget(depth_value_, row++, 1);
-    grid->addWidget(metric_label(QStringLiteral("Nodes"), this), row, 0);
+    headings_.append(metric_label(tr("Nodes"), this));
+    grid->addWidget(headings_.last(), row, 0);
     grid->addWidget(nodes_value_, row++, 1);
-    grid->addWidget(metric_label(QStringLiteral("NPS"), this), row, 0);
+    headings_.append(metric_label(tr("NPS"), this));
+    grid->addWidget(headings_.last(), row, 0);
     grid->addWidget(nps_value_, row++, 1);
-    grid->addWidget(metric_label(QStringLiteral("Hash"), this), row, 0);
+    headings_.append(metric_label(tr("Hash"), this));
+    grid->addWidget(headings_.last(), row, 0);
     grid->addWidget(hashfull_value_, row++, 1);
-    root->addLayout(grid);
 
     graph_ = new EvaluationGraphWidget(this); // NOLINT(cppcoreguidelines-owning-memory)
+    graph_->setMaximumHeight(kGraphPreferredHeight);
     root->addWidget(graph_);
 
     auto* pv_title =
-        new QLabel(QStringLiteral("PV"), this); // NOLINT(cppcoreguidelines-owning-memory)
+        new QLabel(tr("Principal variation"), this); // NOLINT(cppcoreguidelines-owning-memory)
+    headings_.append(pv_title);
     pv_title->setFont(title_font);
     root->addWidget(pv_title);
     pv_value_ = new QLabel(QStringLiteral("-"), this); // NOLINT(cppcoreguidelines-owning-memory)
+    pv_value_->setObjectName(QStringLiteral("principalVariation"));
+    pv_value_->setTextFormat(Qt::PlainText);
     pv_value_->setWordWrap(true);
     pv_value_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     pv_value_->setMinimumHeight(kPvMinHeight);
     root->addWidget(pv_value_);
 
-    auto* controls = new QHBoxLayout(); // NOLINT(cppcoreguidelines-owning-memory)
-    analysis_toggle_button_ =
-        new QPushButton(QStringLiteral("Pause"), this); // NOLINT(cppcoreguidelines-owning-memory)
-    connect(analysis_toggle_button_, &QPushButton::clicked, this,
-            &EngineInfoPanel::analysisToggleRequested);
-    controls->addWidget(analysis_toggle_button_);
-    root->addLayout(controls);
-
-    auto* log_title =
-        new QLabel(QStringLiteral("Log"), this); // NOLINT(cppcoreguidelines-owning-memory)
-    log_title->setFont(title_font);
-    root->addWidget(log_title);
+    root->addLayout(grid);
+    log_button_ = new QPushButton(tr("Engine log"), this);
+    log_button_->setCheckable(true);
+    log_button_->setIcon(QIcon::fromTheme(QStringLiteral("chevron.right"),
+                                          style()->standardIcon(QStyle::SP_ArrowRight)));
+    log_button_->setFlat(true);
+    root->addWidget(log_button_, 0, Qt::AlignLeft);
 
     log_ = new QPlainTextEdit(this); // NOLINT(cppcoreguidelines-owning-memory)
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(kLogMaxBlocks);
     log_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     log_->setMinimumHeight(kLogMinHeight);
-    root->addWidget(log_, 1);
+    log_->setAccessibleName(log_button_->text());
+    log_->hide();
+    connect(log_button_, &QPushButton::toggled, this, [this](bool visible) {
+        log_button_->setIcon(visible
+                                 ? QIcon::fromTheme(QStringLiteral("chevron.down"),
+                                                    style()->standardIcon(QStyle::SP_ArrowDown))
+                                 : QIcon::fromTheme(QStringLiteral("chevron.right"),
+                                                    style()->standardIcon(QStyle::SP_ArrowRight)));
+        log_->setVisible(visible);
+    });
+    root->addWidget(log_);
+    root->addStretch(1);
 
     clear_for_new_game();
 }
 // NOLINTEND(cppcoreguidelines-owning-memory, cppcoreguidelines-prefer-member-initializer)
 
-void EngineInfoPanel::clear_for_new_game() {
+void EngineInfoPanel::set_analysis_action(QAction* action) {
+    const auto refresh = [this, action]() {
+        analysis_button_->setText(action->text());
+        analysis_button_->setIcon(action->icon());
+        analysis_button_->setEnabled(action->isEnabled());
+    };
+    connect(action, &QAction::changed, this, refresh);
+    connect(analysis_button_, &QPushButton::clicked, action, &QAction::trigger);
+    refresh();
+}
+
+void EngineInfoPanel::clear_position() {
     reset_metrics();
-    if (graph_ != nullptr) {
-        graph_->clear_points();
-    }
-    if (log_ != nullptr) {
-        log_->clear();
-    }
+    variations_.clear();
+    graph_->clear_points();
+}
+
+void EngineInfoPanel::clear_for_new_game() {
+    clear_position();
+    log_->clear();
 }
 
 void EngineInfoPanel::begin_search(const QString& label) {
-    reset_metrics();
-    if (graph_ != nullptr) {
-        graph_->clear_points();
-    }
+    clear_position();
     append_log_line(QStringLiteral("Search: %1").arg(label));
 }
 
 void EngineInfoPanel::set_engine_state(EngineController::State state) {
+    engine_state_ = state;
     if (state_value_ != nullptr) {
-        state_value_->setText(EngineController::state_name(state));
+        state_value_->setText(gui::engine_state_text(state));
     }
 }
 
-void EngineInfoPanel::set_controls(Controls controls) {
-    if (analysis_toggle_button_ != nullptr) {
-        analysis_toggle_button_->setEnabled(controls.can_toggle_analysis);
-        analysis_toggle_button_->setText(controls.analysis_paused ? QStringLiteral("Resume")
-                                                                  : QStringLiteral("Pause"));
+void EngineInfoPanel::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event->type() != QEvent::LanguageChange) {
+        return;
+    }
+    const QStringList captions{
+        tr("Evaluation · White"), tr("State"), tr("Depth"), tr("Nodes"), tr("NPS"), tr("Hash"),
+        tr("Principal variation")};
+    log_button_->setText(tr("Engine log"));
+    log_->setAccessibleName(log_button_->text());
+    for (qsizetype index = 0; index < headings_.size(); ++index) {
+        headings_[index]->setText(captions[index]);
+    }
+    setAccessibleName(tr("Engine analysis panel"));
+    graph_->setAccessibleName(tr("Evaluation graph"));
+    set_engine_state(engine_state_);
+    graph_->update();
+}
+
+void EngineInfoPanel::append_samples(const QList<int>& samples) {
+    for (int score : samples) {
+        graph_->append_score(score);
     }
 }
 
 void EngineInfoPanel::record_search_info(const EngineController::SearchInfo& info,
-                                         eng::Color side_to_move) {
+                                         eng::Color side_to_move, bool sample) {
     const auto display = gui::evaluation_display_from_search_info(info, side_to_move);
-    append_score_to_graph(graph_, display, info.multipv);
-    update_depth_and_counters(info);
+    if (sample) {
+        append_score_to_graph(graph_, display, info.multipv);
+    }
+    if (info.multipv == 1) {
+        update_depth_and_counters(info);
+    }
     update_pv(info);
 }
 
@@ -339,9 +414,14 @@ void EngineInfoPanel::update_depth_and_counters(const EngineController::SearchIn
 
 void EngineInfoPanel::update_pv(const EngineController::SearchInfo& info) {
     if (!info.pv.isEmpty()) {
-        const QString prefix =
-            info.multipv > 1 ? QStringLiteral("PV %1: ").arg(info.multipv) : QString{};
-        pv_value_->setText(prefix + info.pv.join(QLatin1Char(' ')));
+        variations_.insert(info.multipv, info.pv.join(QLatin1Char(' ')));
+        QStringList lines;
+        for (auto it = variations_.cbegin(); it != variations_.cend(); ++it) {
+            lines.append(variations_.size() == 1 && it.key() == 1
+                             ? it.value()
+                             : QStringLiteral("%1.  %2").arg(it.key()).arg(it.value()));
+        }
+        pv_value_->setText(lines.join(QLatin1Char('\n')));
     }
 }
 
