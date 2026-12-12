@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://masterchess-web.vercel.app">Website</a> ·
   <a href="https://github.com/jnjambrin0/Master-Chess/releases/download/v0.3.0/LocalChessEngine-0.3.0.dmg">Download for macOS</a> ·
   <a href="#quick-start">Build from source</a> ·
   <a href="docs/runbook-gui.md">GUI guide</a> ·
