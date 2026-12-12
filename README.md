@@ -10,7 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Build and run</a> ·
+  <a href="https://github.com/jnjambrin0/Master-Chess/releases/download/v0.3.0/LocalChessEngine-0.3.0.dmg">Download for macOS</a> ·
+  <a href="#quick-start">Build from source</a> ·
   <a href="docs/runbook-gui.md">GUI guide</a> ·
   <a href="#validation">Tests</a> ·
   <a href="CONTRIBUTING.md">Contribute</a> ·
@@ -22,9 +23,12 @@
   <a href="docs/assets/readme/gui-analysis.png"><img src="docs/assets/readme/gui-analysis.png" width="49%" alt="The same opening in dark mode with evaluation, principal variation and search statistics in English"></a>
 </p>
 
-**v0.3.0 in development** · The screenshots show the current source build. The previous
-[v0.2.0 release notes](https://github.com/jnjambrin0/Master-Chess/releases/tag/v0.2.0)
-cover a different build. This update ships as source code.
+**[LocalChessEngine v0.3.0](https://github.com/jnjambrin0/Master-Chess/releases/tag/v0.3.0)** · Apple Silicon · macOS 27.2 or later
+
+Open the signed and notarized [disk image](https://github.com/jnjambrin0/Master-Chess/releases/download/v0.3.0/LocalChessEngine-0.3.0.dmg),
+drag **LocalChessEngine** to **Applications**, then eject the disk. The app includes the engine
+and Qt runtime. You can [verify the download](https://github.com/jnjambrin0/Master-Chess/releases/download/v0.3.0/SHA256SUMS.txt)
+with `shasum -a 256 LocalChessEngine-0.3.0.dmg`.
 
 ## Quick start
 
