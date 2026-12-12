@@ -1,40 +1,38 @@
 #!/usr/bin/env bash
-# Regenerates the LocalChessEngine macOS app icon from the SVG master.
+# Regenerates the macOS app icon assets from the raster master.
 #
-# Inputs : gui/resources/app/icon.svg (canonical 1024x1024 master)
+# Input  : gui/resources/app/icon-1024.png (canonical 1024x1024 RGBA master: macOS icon grid,
+#          824 px rounded tile with 100 px transparent margin; Qt also loads it at runtime)
 # Outputs:
 #   gui/resources/macos/AppIcon.icns  (multi-resolution Apple icon bundle)
-#   gui/resources/app/icon-512.png    (Qt-friendly PNG used in README banner)
+#   gui/resources/app/icon-512.png    (convenience raster for the README banner)
+#   docs/assets/readme/icon-512.png   (README copy)
 #
-# Stock macOS tooling only: qlmanage (QuickLook SVG rasterizer), sips, iconutil.
-# Deterministic: same input SVG produces byte-identical PNG/ICNS across runs.
+# Stock macOS tooling only: sips, iconutil.
 
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-src_svg="${repo_root}/gui/resources/app/icon.svg"
+master_png="${repo_root}/gui/resources/app/icon-1024.png"
 app_dir="${repo_root}/gui/resources/app"
 out_dir="${repo_root}/gui/resources/macos"
+readme_dir="${repo_root}/docs/assets/readme"
 iconset_dir="$(mktemp -d -t lce-iconset.XXXXXX)/AppIcon.iconset"
 trap 'rm -rf "$(dirname "${iconset_dir}")"' EXIT
 
-if [[ ! -f "${src_svg}" ]]; then
-    echo "error: master SVG not found at ${src_svg}" >&2
-    exit 1
-fi
-
-mkdir -p "${iconset_dir}" "${out_dir}" "${app_dir}"
-
-# Render a single high-resolution PNG (1024 px) from the SVG, then downscale via sips.
-master_png_dir="$(mktemp -d -t lce-iconmaster.XXXXXX)"
-trap 'rm -rf "$(dirname "${iconset_dir}")" "${master_png_dir}"' EXIT
-
-qlmanage -t -s 1024 -o "${master_png_dir}" "${src_svg}" >/dev/null 2>&1
-master_png="${master_png_dir}/icon.svg.png"
 if [[ ! -f "${master_png}" ]]; then
-    echo "error: qlmanage failed to render ${src_svg}" >&2
+    echo "error: master PNG not found at ${master_png}" >&2
     exit 1
 fi
+
+read -r width height < <(sips -g pixelWidth -g pixelHeight "${master_png}" |
+    awk '/pixelWidth/ {w=$2} /pixelHeight/ {h=$2} END {print w, h}')
+if [[ "${width}" != "1024" || "${height}" != "1024" ]]; then
+    echo "error: master must be 1024x1024 (got ${width}x${height})" >&2
+    exit 1
+fi
+
+mkdir -p "${iconset_dir}" "${out_dir}" "${app_dir}" "${readme_dir}"
 
 # iconset naming follows Apple convention: <size>x<size>[@2x].png with declared sizes.
 emit() {
@@ -53,12 +51,13 @@ emit 256  icon_128x128@2x.png
 emit 256  icon_256x256.png
 emit 512  icon_256x256@2x.png
 emit 512  icon_512x512.png
-emit 1024 icon_512x512@2x.png
+cp "${master_png}" "${iconset_dir}/icon_512x512@2x.png"
 
 iconutil -c icns "${iconset_dir}" -o "${out_dir}/AppIcon.icns"
 
-# Convenience raster consumed by the README banner (Qt itself renders from the SVG master).
+# Convenience raster consumed by the README banner (Qt itself loads the 1024 master).
 sips -s format png -z 512 512 "${master_png}" --out "${app_dir}/icon-512.png" >/dev/null
+cp "${app_dir}/icon-512.png" "${readme_dir}/icon-512.png"
 
 echo "Generated:"
 echo "  $(shasum -a 256 "${out_dir}/AppIcon.icns" | awk '{print $1}')  AppIcon.icns"

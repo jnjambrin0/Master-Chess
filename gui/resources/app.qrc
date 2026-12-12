@@ -1,5 +1,5 @@
 <RCC>
     <qresource prefix="/app">
-        <file alias="icon.svg">app/icon.svg</file>
+        <file alias="icon.png">app/icon-1024.png</file>
     </qresource>
 </RCC>

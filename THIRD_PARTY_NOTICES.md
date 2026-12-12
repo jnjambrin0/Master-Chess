@@ -11,7 +11,10 @@ copyright/SPDX files available from vcpkg under `Legal/licenses/vcpkg/`.
 - License: MIT. See `LICENSE`.
 - Notes: no third-party chess piece set, board theme, sound, or application icon
   asset is currently bundled. The SVG pieces under `gui/resources/pieces/` are
-  project-authored and are distributed under the project MIT license.
+  project-authored and are distributed under the project MIT license. The
+  application icon (`gui/resources/app/icon-1024.png` and the assets derived from
+  it) is artwork made for this project and is distributed under the project MIT
+  license.
   The v0.3 optical alignment/stroke refinements and English/Spanish TS catalogs
   are also project-authored. No external translations or piece assets were added.
 

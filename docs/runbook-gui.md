@@ -310,8 +310,11 @@ plutil -p build/debug/gui/localchessengine_gui.app/Contents/Info.plist | grep CF
 ls build/debug/gui/localchessengine_gui.app/Contents/Resources/AppIcon.icns
 ```
 
-The icon is regenerated from `gui/resources/app/icon.svg` via `tools/generate_app_icon.sh`
-(stock macOS tooling: `qlmanage`, `sips`, `iconutil`). Do not edit `AppIcon.icns` or the
+The canonical icon is the raster master `gui/resources/app/icon-1024.png` (1024 × 1024 RGBA on the
+macOS icon grid: an 824 px rounded tile with a 100 px transparent margin). Qt loads it at runtime
+for the window and About icons, and `tools/generate_app_icon.sh` derives `AppIcon.icns`,
+`gui/resources/app/icon-512.png` and the README copy from it (stock macOS tooling: `sips`,
+`iconutil`). Replace only the master, then rerun the script. Do not edit `AppIcon.icns` or the
 generated `icon-512.png` by hand.
 
 ## Troubleshooting
